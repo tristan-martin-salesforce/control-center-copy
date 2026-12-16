@@ -41,6 +41,7 @@ const LOADERS: Record<PageKey, () => Promise<RoutePage>> = {
   home: () => import('@/components/home/HomePage').then((m) => m.HomePage),
   today: () => import('@/components/today/TodayPage').then((m) => m.TodayPage),
   triage: () => import('../triage/_triage/TriagePage').then((m) => m.TriagePage),
+  review: () => import('../review/_review/ReviewPage').then((m) => m.ReviewPage),
   outbox: () => import('../outbox/_outbox/OutboxPage').then((m) => m.OutboxPage),
   // 01 R9: its own app/ route too (app/getting-started/page.tsx), so a reload renders it on the server
   gettingStarted: () => import('../getting-started/page').then((m) => m.default),

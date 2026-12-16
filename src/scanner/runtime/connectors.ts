@@ -7,6 +7,7 @@
 import { manifestOf, scanSkillPath } from '../../connectors/registry';
 import { MCP_SERVER_NAME } from '../../llm/errors';
 import { restrictedTools, traversalMcpServers } from '../../llm/mcp-config';
+import { agentMcpServers } from '../../llm/org62-agent-tool';
 import { ESCALATION_MODEL, SCANNER_MODEL } from '../../llm/models';
 import { DEFAULT_TRIAGE, type TriageConfig } from '../triage/slack-triage';
 import { ALL_ORG62_SCOPES, type Org62Scope, type ResolvedPersona } from '../../personas/types';
@@ -216,7 +217,7 @@ export function org62Spec(overrides: Partial<TraversalConnectorSpec> = {}): Trav
     maxBackfillMsFor: (scope) => (scope === 'events' ? ORG62_EVENTS_CATCH_UP_MS : undefined),
     readsCurrentState: unwindowed,
     allowedTools: tools.allowedTools,
-    mcpServers: () => traversalMcpServers('org62'),
+    mcpServers: () => agentMcpServers('org62'),
     // D-55: the persona's scopes (SE: all five; AE: opps, events, book). A scope a persona drops pauses (runtime).
     scopes: (ctx) => org62ScopesFor(ctx.persona),
     scopeVars: (_scope, ctx) => ({ 'org62.accountIds': org62AccountIds(ctx), ...org62PersonaVars(ctx.persona) }),
@@ -263,7 +264,7 @@ export function deterministicSpec(fetcher: DeterministicFetcher, overrides: Part
   const m = manifestOf(fetcher.connector);
   const s = m.scan;
   const via = s.hybrid;
-  const hybrid = via ? { allowedTools: restrictedTools(via.via, via.tools).allowedTools, mcpServers: () => traversalMcpServers(via.via) } : {};
+  const hybrid = via ? { allowedTools: restrictedTools(via.via, via.tools).allowedTools, mcpServers: () => agentMcpServers(via.via) } : {};
   return {
     type: 'deterministic',
     connector: fetcher.connector,

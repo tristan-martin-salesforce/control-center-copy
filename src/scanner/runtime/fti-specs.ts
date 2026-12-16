@@ -10,7 +10,7 @@
  *              TODO(spend-governor): hold the history-based p90 (estimate()/hold()) instead of a fixed cap.
  *   pre-check  none: an FTI poll is the same three relay searches the pre-check made, and it records what they find.
  */
-import { traversalMcpServers } from '../../llm/mcp-config';
+import { agentMcpServers } from '../../llm/org62-agent-tool';
 import type { ConnectorId } from '../types';
 import type { DeterministicConnectorSpec, TraversalConnectorSpec } from './connectors';
 
@@ -21,7 +21,7 @@ export function ftiTraversalOverrides(connector: 'slack' | 'org62'): Partial<Tra
   // runtime, which reports a missing declaration as its own `config` error (instead of failing before the run starts).
   const mcpServers = () => {
     try {
-      return traversalMcpServers(connector);
+      return agentMcpServers(connector);
     } catch {
       return {};
     }

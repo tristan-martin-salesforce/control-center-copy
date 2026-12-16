@@ -14,7 +14,9 @@
  *             Specialist Forecast owner, within the row's window). Kind `ae` is a reason on its own (suggested
  *             unticked, "<AE>'s deal (AE you cover)"); `ooo` and `sme` need my work on it this quarter and
  *             their `creditShare` (50, 25) is the default split ("covering for <TA> (OOO) · 50%");
- *   sweep     the missed-opp sweep claims it.
+ *   sweep     the missed-opp sweep claims it;
+ *   added     I added it from Org62 myself this quarter (picked on a Time row, or Deals ▸ add): a deliberate act is a
+ *             reason on its own, so it is proposed at once instead of waiting for hours or meetings. Never pre-ticked.
  * Pre-ticked: team or work, no split question, and ≥ 15% of its group's evidence (coverage alone is never pre-ticked).
  *
  * Several opps, one engagement: suggestions on one account in the quarter form a group; each carries its share of the
@@ -36,7 +38,7 @@ import type { CoveredAeRef, WorldOpp } from './types';
 import type { OppTotals } from './engagement';
 import { dismissalBaseline, resurfaced, RESURFACE_HOURS, type DismissalBaseline } from './resurface';
 
-export type DcReasonCode = 'team' | 'hours' | 'meetings' | 'work' | 'covered_ae' | 'sweep' | 'alternate' | 'split_question' | 'returned';
+export type DcReasonCode = 'team' | 'hours' | 'meetings' | 'work' | 'covered_ae' | 'sweep' | 'added' | 'alternate' | 'split_question' | 'returned';
 
 export interface DcReason {
   code: DcReasonCode;
@@ -51,6 +53,8 @@ export interface DcCandidateOpp extends WorldOpp {
   otherArchitectDc?: boolean;
   /** The missed-opp sweep claims it. */
   sweepClaim?: boolean;
+  /** I added it from Org62 myself (when, and the row's title I linked it to, if any). */
+  addedByMe?: { at: string; label: string | null };
 }
 
 export type DcSuggestionState = 'new' | 'accepted' | 'edited' | 'rejected' | 'closed' | 'stale' | 'resolved';
@@ -85,6 +89,8 @@ export interface DcRuleInput {
   coveredAes: readonly CoveredAeRef[];
   /** The day coverage windows are checked on (YYYY-MM-DD; absent: windows are not checked). */
   asOf?: string;
+  /** The quarter's first day (YYYY-MM-DD): an add from before it is no longer a reason (absent: any add counts). */
+  quarterStart?: string;
   /** Products that count (case-insensitive words of a product or the opp's name); empty = every product. */
   dcProducts: readonly string[];
   minAmount: number;
@@ -160,6 +166,7 @@ export function planDcSuggestions(i: DcRuleInput): DcPlan {
     // D-103 (a): an `ae` match is a reason on its own; `ooo` and `sme` need my work on it
     if (cov && (cov.kind === 'ae' || touched)) reasons.push({ code: 'covered_ae', text: coverageReason(cov, o.accountName) });
     if (o.sweepClaim) reasons.push({ code: 'sweep', text: 'The missed-opp sweep says it is yours' });
+    if (o.addedByMe && (!i.quarterStart || o.addedByMe.at.slice(0, 10) >= i.quarterStart)) reasons.push({ code: 'added', text: addedWords(o.addedByMe.label) });
     const eligible = reasons.length > 0 && o.amount !== null && o.amount !== undefined && o.amount > i.minAmount && sellsDcProduct(o, i.dcProducts);
     if (!eligible) {
       // the rule no longer holds (reassigned to an AE I don't cover, products changed): stale, kept
@@ -220,6 +227,11 @@ export function planDcSuggestions(i: DcRuleInput): DcPlan {
   // a stored "new" suggestion whose opp is gone from the app: stale
   for (const x of i.existing) if (x.quarter === i.quarter && x.state === 'new' && !oppIds.has(x.oppId) && !upserts.some((u) => u.id === x.id)) upserts.push({ ...x, state: 'stale', preTicked: false });
   return { upserts };
+}
+
+function addedWords(label: string | null): string {
+  const l = label?.replace(/\s+/g, ' ').trim().slice(0, 80);
+  return l ? `You added it from Org62 and linked “${l}”` : 'You added it from Org62';
 }
 
 function workWords(t: OppTotals): string {

@@ -191,3 +191,32 @@ export const CoveredAeLookupResult = z.object({
   note: z.string().nullable(),
 });
 export type CoveredAeLookupResult = z.infer<typeof CoveredAeLookupResult>;
+
+// ---------------------------------------------------------------------------
+// D-104 (Phase 2): one answer fixes the rows like it
+// ---------------------------------------------------------------------------
+
+/** GET /time/correction/preview: "if this row logs to this opp, which other proposed rows would the learned rule move too?" */
+export const PreviewCorrectionQuery = z.object({ entryId: Id, oppId: Id });
+export type PreviewCorrectionQuery = z.infer<typeof PreviewCorrectionQuery>;
+
+export const CorrectionWhy = z.enum(['same recurring series', 'same account', 'same attendee domain']);
+export type CorrectionWhy = z.infer<typeof CorrectionWhy>;
+
+export const AlsoFixRow = z.object({ id: Id, title: z.string(), date: z.string(), hours: z.number(), why: CorrectionWhy });
+export type AlsoFixRow = z.infer<typeof AlsoFixRow>;
+
+export const CorrectionPreview = z.object({ alsoFixes: z.array(AlsoFixRow) });
+export type CorrectionPreview = z.infer<typeof CorrectionPreview>;
+
+/** POST /time/correction: the row's opp, and the same opp on `alsoIds` (the preview's rows), in one change set. */
+export const ApplyCorrectionRequest = z.object({ entryId: Id, oppId: Id, alsoIds: z.array(Id).max(200).default([]) });
+export type ApplyCorrectionRequest = z.infer<typeof ApplyCorrectionRequest>;
+
+export const ApplyCorrectionResult = z.object({
+  /** The rows now on the opp (the entry first). */
+  applied: z.array(Id),
+  /** Rows left out, each with why (not in the preview any more, locked by you, already on a canvas). */
+  skipped: z.array(z.object({ id: z.string(), why: z.string() })),
+});
+export type ApplyCorrectionResult = z.infer<typeof ApplyCorrectionResult>;

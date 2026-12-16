@@ -16,6 +16,12 @@ export interface TimeSource {
   /** Set a row's opp from an Org62 hit, adding the opp (and its account) the app lacks: one undoable change set. */
   pickOrg62Opp(i: In<'pickOrg62Opp'>): Out<'pickOrg62Opp'>;
   resolveActivity(i: In<'resolveActivity'>): Out<'resolveActivity'>;
+  /** D-104: the proposed rows nothing needs to be asked about (the engine is sure; internal evidence), and approving them in one change set. */
+  getSettledRows(i: In<'getSettledRows'>): Out<'getSettledRows'>;
+  approveActivities(i: In<'approveActivities'>): Out<'approveActivities'>;
+  /** D-104: "this also fixes N rows" (read only), and the row's opp plus the same opp on those rows in one change set. */
+  previewCorrection(i: In<'previewCorrection'>): Out<'previewCorrection'>;
+  applyCorrection(i: In<'applyCorrection'>): Out<'applyCorrection'>;
   syncCanvas(i: In<'syncCanvas'>): Out<'syncCanvas'>;
   /** Onsite lane: the day chip's corrections and Mark trip (locked overrides the projections respect). */
   correctOnsiteDay(i: In<'correctOnsiteDay'>): Out<'correctOnsiteDay'>;

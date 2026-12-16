@@ -169,7 +169,7 @@ export const LIVE: Record<string, Scenario> = {
   'skill-bump': {
     description: 'live Haiku, Slack: a day scanned with scan-slack v1.0.0, restart with v1.1.0 → skill_upgrade reconcile → dry-run re-link diff on Health (app_events)',
     async run(ctx) {
-      const w = await makeWorld(ctx, { scenario: 'skill-bump', start: at('2026-11-03', '12:00'), sources: ['slack'], runner: 'live', channels: ['C06GULUG03E'], repoRoot: privDir('skills-v1.0.0') });
+      const w = await makeWorld(ctx, { scenario: 'skill-bump', start: at('2026-11-03', '12:00'), sources: ['slack'], runner: 'live', channels: ['C0LIVE0001'], repoRoot: privDir('skills-v1.0.0') });
       await w.boot();
       await drain(w, 200);
       (w.o as { repoRoot?: string }).repoRoot = undefined;

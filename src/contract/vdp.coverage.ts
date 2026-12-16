@@ -438,6 +438,9 @@ export const VdpTreeItem = VdpTreeLeaf.extend({ children: z.array(VdpTreeLeaf).d
 export type VdpTreeItem = z.infer<typeof VdpTreeItem>;
 export const VdpTreeSection = z.object({ kind: VdpSection, title: z.string(), items: z.array(VdpTreeItem) });
 export type VdpTreeSection = z.infer<typeof VdpTreeSection>;
+/** A person the VDP lists as AE or TA (only people with an email: it is how VDP names them in set_vdp_owners). */
+export const VdpTreePerson = z.object({ name: z.string().nullable(), email: z.string() });
+export type VdpTreePerson = z.infer<typeof VdpTreePerson>;
 /** One VDP under its company: one that exists (its items), or the one to create (`node`: its create_vdp item). */
 export const VdpTreeVdp = z.object({
   /** The details key: its slug, or `account:<id>` for the VDP to create. */
@@ -451,6 +454,9 @@ export const VdpTreeVdp = z.object({
   opportunities: z.array(z.string()).default([]),
   node: VdpTreeLeaf.nullable().default(null),
   sections: z.array(VdpTreeSection),
+  /** D-106: who the VDP lists now, from the last read (a VDP to create lists nobody). `removeVdpAe` takes an AE's email from here. */
+  aes: z.array(VdpTreePerson).default([]),
+  tas: z.array(VdpTreePerson).default([]),
 });
 export type VdpTreeVdp = z.infer<typeof VdpTreeVdp>;
 // ---------------------------------------------------------------------------
@@ -554,6 +560,37 @@ export const VdpPushRun = z.object({
   stage: z.array(VdpPushStage).optional(),
 });
 export type VdpPushRun = z.infer<typeof VdpPushRun>;
+/**
+ * D-106: the Sending lane's view of the pushes (derived, src/lib/vdp/push-history.ts): one row per push with how it
+ * ended. `needs_fix`: an item failed (or a stopped push left items unpushed): `failures` names each with its error.
+ */
+export const VdpPushHistoryRun = z.object({
+  id: z.string(),
+  at: IsoDateTime,
+  /** "Acme and 2 more · 12 items" (· dry run). */
+  title: z.string(),
+  counts: z.object({
+    total: z.number().int(),
+    /** applied (read back) or recorded by a dry run */
+    done: z.number().int(),
+    failed: z.number().int(),
+    skipped: z.number().int(),
+    /** queued or running */
+    waiting: z.number().int(),
+  }),
+  state: z.enum(['running', 'needs_fix', 'done']),
+  dryRun: z.boolean(),
+  failures: z.array(z.object({ itemKey: z.string(), title: z.string(), error: z.string() })),
+});
+export type VdpPushHistoryRun = z.infer<typeof VdpPushHistoryRun>;
+export const VdpPushHistory = z.object({
+  /** Newest first. */
+  runs: z.array(VdpPushHistoryRun),
+  /** Pushes that ended `done` in the last 7 days (a rolling week, not the calendar one). */
+  finishedThisWeek: z.number().int(),
+});
+export type VdpPushHistory = z.infer<typeof VdpPushHistory>;
+export const DEFAULT_VDP_PUSH_HISTORY: VdpPushHistory = { runs: [], finishedThisWeek: 0 };
 export const VdpCoveragePayload = z.object({
   vdps: z.array(VdpCoverageRow),
   /** Account / opp gaps that no single VDP owns (company not in VDP, opp linked to no VDP, opp not on its VDP). */
@@ -591,6 +628,8 @@ export const VdpCoveragePayload = z.object({
   push: VdpPushRun.nullable().default(null),
   /** The recent pushes, newest first (VDP ▸ Changes ▸ Push runs: each with its status and what it pushed). */
   pushes: z.array(VdpPushRun).default([]),
+  /** D-106: the same pushes as the Sending lane reads them (state, counts, failures) and how many finished this week. */
+  pushHistory: VdpPushHistory.default(() => ({ ...DEFAULT_VDP_PUSH_HISTORY })),
   /** D-69: every company node's identity (the tree's nodes carry theirs). */
   identities: z.array(VdpCompanyIdentity).default([]),
   /**

@@ -14,6 +14,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Draft, LiveEvent, VdpCoveragePayload } from '../../src/contract';
 import { goneVdpDrafts, isStaleVdpDraft, VDP_STALE_AFTER_MS } from '../../src/engines/vdp/status';
 import { timeBadges } from '../../src/components/time/badges';
+import { changeGroups, companyCounts, stagedRows } from '../../src/components/time/vdp-lanes-derive';
+import { peopleOfVdp } from '../../src/components/time/vdp-people';
 import { canPush, pushableKeys, pushOrder, pushProgress, pushRequest, tickState, toggleRow, treeRows, whyNot, type TreeRow } from '../../src/components/time/vdp-tree-derive';
 import { vdpActionPayload } from '../../src/lib/vdp/payload';
 import { SimulatedOutboxTransport } from '../../src/outbox';
@@ -293,5 +295,52 @@ describe('mock side of the parity (the db side: tests/db/vdp/autopilot-db.test.t
     expect(r).toMatchObject({ paused: 'dry_run', applied: 0 });
     expect(ds.store.all('drafts').length).toBe(drafts);
     expect((await cov()).autopilot).toMatchObject({ on: true, paused: 'dry_run' });
+  });
+});
+
+// Daily Review phase 3: the lanes' derive, against the real tree
+describe('the calm tree', () => {
+  it('companies carry their counts, needs-you first, and every VDP item list is needs-you first', async () => {
+    const groups = changeGroups(treeRows((await cov()).tree));
+    expect(groups.length).toBeGreaterThan(1);
+    const needs = groups.map((g) => g.needsYou);
+    expect([...needs].sort((a, b) => b - a)).toEqual(needs);
+    for (const g of groups) {
+      expect(g.toPush).toBe(g.vdps.reduce((n, v) => n + v.items.filter((i) => i.ready).length, 0));
+      for (const v of g.vdps) {
+        const flags = v.items.map((i) => Number(i.needs));
+        expect([...flags].sort((a, b) => b - a)).toEqual(flags);
+      }
+    }
+  });
+
+  it('a staged item leaves Changes and shows in Staged', async () => {
+    const before = changeGroups(treeRows((await cov()).tree));
+    const key = before.flatMap((g) => g.vdps.flatMap((v) => v.items)).find((i) => i.ready)!.row.key!;
+    await ds.draftVdpUpdate({ body: { itemKey: key, values: {} } } as never);
+    const rows = treeRows((await cov()).tree);
+    expect(stagedRows(rows).map((r) => r.key)).toContain(key);
+    expect(changeGroups(rows).flatMap((g) => g.vdps.flatMap((v) => v.items)).map((i) => i.row.key)).not.toContain(key);
+  });
+
+  it('counts read in words', () => {
+    expect(companyCounts({ toPush: 5, needsYou: 1 })).toBe('5 to push · 1 needs you');
+    expect(companyCounts({ toPush: 0, needsYou: 2 })).toBe('2 need you');
+    expect(companyCounts({ toPush: 0, needsYou: 0 })).toBe('nothing to push yet');
+  });
+});
+
+describe('phase 3: a VDP’s people', () => {
+  it('a VDP’s AEs come from the tree’s aes when present, else the mirror row’s own list', async () => {
+    const c = await cov();
+    const vdp = c.tree.flatMap((x) => x.vdps).find((v) => v.exists)!;
+    expect(Array.isArray(peopleOfVdp(c, vdp.key).aes)).toBe(true);
+    const withAes = { ...c, tree: c.tree.map((x) => ({ ...x, vdps: x.vdps.map((v) => (v.key === vdp.key ? { ...v, aes: [{ name: 'AE Placeholder', email: 'ae@example.com' }] } : v)) })) } as typeof c;
+    expect(peopleOfVdp(withAes, vdp.key).aes).toEqual([{ name: 'AE Placeholder', email: 'ae@example.com' }]);
+  });
+  it('an empty tree list (the contract default) falls back to the mirror row’s people', () => {
+    const tree = [{ vdps: [{ key: 'acme', aes: [], tas: [] }] }];
+    const vdps = [{ slug: 'acme', summary: { people: { aes: [{ name: 'Row AE', email: 'row@example.com' }, { name: 'No email', email: null }], tas: [] } } }];
+    expect(peopleOfVdp({ tree, vdps } as never, 'acme').aes).toEqual([{ name: 'Row AE', email: 'row@example.com' }]);
   });
 });

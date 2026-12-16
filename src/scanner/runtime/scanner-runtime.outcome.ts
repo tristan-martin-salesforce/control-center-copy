@@ -7,7 +7,7 @@ import { failureDelayMs, intervalMs, nextQuietLevel } from './cadence';
 import type { ScanSkillRunResult } from './contract-ext';
 import { isTraversal, type ConnectorSpec } from './connectors';
 import { scanJob, type JobOutcome, type ReconcileJob, type RuntimeJob, type ScanJob } from './jobs';
-import { type ScopeState, MIN, stuckDelayMs, SMALL_PAGES_STEP } from './scanner-runtime.shared';
+import { type ScopeState, MIN, stuckDelayMs, SMALL_PAGES_STEP, LONG_PROMPT_VAR } from './scanner-runtime.shared';
 import { DISK_FULL_MESSAGE } from './state-write';
 import { ScannerRuntimePlan } from './scanner-runtime.plan';
 
@@ -111,7 +111,11 @@ export abstract class ScannerRuntimeOutcome extends ScannerRuntimePlan {
     // fetched data, so splitting time cascaded down to 10-minute windows, one failed first call each (TRIP-3). It backs
     // off and retries the same window instead. A deterministic run still halves its prefetched items.
     const tripwire = /prefix tripwire/i.test(message);
-    const splittable = /max_turns|cost cap|prompt cap/i.test(message) || (tripwire && !isTraversal(spec));
+    // A scope that reads the current state (the Org62 book) has the same rows in every window: a time split cannot make
+    // the read smaller, and each half read the whole book again (36 failed runs, $0.82, in one first scan).
+    const currentState = !!spec.readsCurrentState?.(st.key.scope);
+    const promptCap = /prompt cap/i.test(message);
+    const splittable = /max_turns|cost cap/i.test(message) || (promptCap && !(currentState && isTraversal(spec))) || (tripwire && !isTraversal(spec));
     const span = Date.parse(job.window.to) - Date.parse(job.window.from);
     // A deterministic run whose agent stopped before cc_finish usually had too many items to work through (seen with
     // 25 emails in the stress runs): retry with fewer items like a cost-cap failure (stress finding F-1).
@@ -121,7 +125,10 @@ export abstract class ScannerRuntimeOutcome extends ScannerRuntimePlan {
     // smaller runs; nothing is lost), so it neither degrades the connector nor counts as a failure. Before, Health
     // flipped a connector to Degraded and back on each one (Gemini notes and Gmail on the full first scan). A real
     // failure, and a single item over the budget, still do.
-    const planned = errorClass !== 'auth' && (fewerItems ? limit > 1 : splittable && span >= 10 * MIN);
+    // One read past the long-prompt tier costs cents, a failed run costs about as much and loses its progress, so the same
+    // window runs once more with the guard lifted (`scan.longPrompt`); a second cap goes the half-size-pages way below.
+    const longPromptRetry = promptCap && currentState && isTraversal(spec) && errorClass !== 'auth' && job.vars?.[LONG_PROMPT_VAR] !== 'allow';
+    const planned = errorClass !== 'auth' && (longPromptRetry || (fewerItems ? limit > 1 : splittable && span >= 10 * MIN));
     if (!planned) {
       st.failures += 1;
       st.lastFailAt = t;
@@ -154,6 +161,11 @@ export abstract class ScannerRuntimeOutcome extends ScannerRuntimePlan {
         other.authPausedAt = t;
       }
       return { status: 'failed', runId, errorClass, followUps, detail: probe.detail, costUsd: result.costUsd };
+    }
+    if (longPromptRetry) {
+      followUps.push(scanJob({ connector: spec.connector, scope: st.key.scope, window: job.window, mode: 'retry', trigger: job.trigger, runAt: now.toISOString(), model: job.model, vars: { ...(job.vars ?? {}), [LONG_PROMPT_VAR]: 'allow' }, priority: job.priority, dedupeKey: `scan:${spec.connector}:${st.key.scope}:long:${job.window.from}`, ...(job.budget ? { budget: job.budget } : {}) }));
+      this.trackFollowUps(st, followUps);
+      return { status: 'failed', runId, errorClass, followUps, detail: `${probe.detail}; reading it once more past the long-prompt tier (the window cannot be split)`, costUsd: result.costUsd };
     }
     if (fewerItems) {
       // Deterministic: halve the number of items handed to the agent (snapshot fetchers ignore the window, so a time

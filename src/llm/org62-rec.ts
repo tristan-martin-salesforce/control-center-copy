@@ -17,6 +17,7 @@ import type { NormalizedSourceItem, ScannerStore } from '../scanner/types';
 import { normalizeItem, type CcRunState } from './cc-tools';
 import { bareToolName } from './slack-rec';
 import { toolResponseText } from './org62-pages';
+import { soqlOfToolInput, soqlTextOf } from './org62-claudeai';
 import { trace } from '../scanner/trace';
 
 type Row = Record<string, unknown>;
@@ -228,15 +229,17 @@ export class Org62AutoRecorder {
 
   /** Record the rows of one SOQL result. Idempotent per tool-use id. Never throws. */
   async onToolResult(toolName: string, toolInput: unknown, toolResponse: unknown, toolUseId?: string): Promise<number> {
-    if (bareToolName(toolName) !== 'soqlQuery') return 0;
+    // D-107: `soqlQuery {q}` or the claude.ai connector's `dispatch_readonly` GET of the query resource
+    const bareName = bareToolName(toolName);
+    if (bareName !== 'soqlQuery' && soqlOfToolInput(bareName, toolInput) === null) return 0;
     if (toolUseId) {
       if (this.handled.has(toolUseId)) return 0;
       this.handled.add(toolUseId);
     }
     this.stats.calls += 1;
     try {
-      const q = String((toolInput as { q?: unknown } | undefined)?.q ?? '');
-      const rows = soqlRecords(toolResponseText(toolResponse));
+      const q = soqlOfToolInput(bareName, toolInput) ?? '';
+      const rows = soqlRecords(soqlTextOf(toolResponseText(toolResponse)));
       if (!rows) return 0;
       this.stats.parsed += rows.length;
       const obj = /\bFROM\s+(\w+)/i.exec(q)?.[1] ?? 'unknown';

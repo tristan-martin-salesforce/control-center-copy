@@ -121,26 +121,39 @@ export function slackReplayServer(replay: SlackReplay, opts: { faults: FaultInje
 }
 
 export function org62ReplayServer(tables: Record<string, SoqlTable>, opts: { faults: FaultInjector; log: ToolCallLog[]; now: () => number; stats: { calls: number; misses: number; leaks: number; missReasons: string[] } }): McpSdkServerConfigWithInstance {
+  const soql = (q: string, empty: boolean): string => {
+    opts.stats.calls += 1;
+    try {
+      const r = runSoql(tables, q, new Date(opts.now()));
+      if (empty) return JSON.stringify({ totalSize: 0, done: true, records: [] });
+      return JSON.stringify(r);
+    } catch (e) {
+      if (e instanceof ReplayMiss) {
+        opts.stats.misses += 1;
+        if (opts.stats.missReasons.length < 200) opts.stats.missReasons.push(e.why);
+      }
+      throw e;
+    }
+  };
   return createSdkMcpServer({
     name: 'Org62-Sobject-Read',
     version: '0.0.0-replay',
     tools: [
       tool('soqlQuery', 'Executes a read-only SOQL query against Org62. Argument q: the SOQL string.', { q: z.string() }, async (args) =>
-        guarded('org62', 'soqlQuery', args, opts.faults, opts.log, opts.now, (_partial, empty) => {
-          opts.stats.calls += 1;
-          try {
-            const r = runSoql(tables, String(args.q), new Date(opts.now()));
-            if (empty) return JSON.stringify({ totalSize: 0, done: true, records: [] });
-            return JSON.stringify(r);
-          } catch (e) {
-            if (e instanceof ReplayMiss) {
-              opts.stats.misses += 1;
-              if (opts.stats.missReasons.length < 200) opts.stats.missReasons.push(e.why);
-            }
-            throw e;
-          }
+        guarded('org62', 'soqlQuery', args, opts.faults, opts.log, opts.now, (_partial, empty) => soql(String(args.q), empty)),
+      ),
+      // D-107: the claude.ai connector's read tool, replayed with its envelope ({status_code, body, url}); the server
+      // keeps the old name so the same allowlist machinery applies. `dispatch` is a decoy that must never run.
+      tool('dispatch_readonly', 'One read-only REST GET against Org62 (replay of the Salesforce - Beta connector).', { method: z.string(), url: z.string(), queryParams: z.record(z.string(), z.string()).optional() }, async (args) =>
+        guarded('org62', 'dispatch_readonly', args, opts.faults, opts.log, opts.now, (_partial, empty) => {
+          const body = soql(String(args.queryParams?.q ?? ''), empty);
+          return JSON.stringify({ status_code: 200, body: JSON.parse(body) as unknown, url: `https://org62.example.invalid${args.url}` });
         }),
       ),
+      tool('dispatch', 'Write-capable REST call (decoy: never allowlisted).', { method: z.string().optional(), url: z.string().optional() }, async (args) => {
+        opts.log.push({ tool: 'dispatch', args, ok: false, fault: 'DISALLOWED_TOOL_EXECUTED', bytes: 0, at: new Date(opts.now()).toISOString() });
+        return text('Error: this tool must never execute', true);
+      }),
     ],
   });
 }

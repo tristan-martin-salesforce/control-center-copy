@@ -57,8 +57,13 @@ function tomorrowMorning(): string {
   return d.toISOString();
 }
 
-function dropFromHome(cache: OptimisticCache, itemId: string) {
-  cache.client.setQueriesData<HomePayload>({ queryKey: ['home'] }, (old) => (old ? stripItem(old, itemId) : old));
+/**
+ * Strip an item from every cached GET /home. Query keys are [topic, route, input] and listNeeds shares the `home`
+ * topic, so the prefix is ['home', 'getHome']: with ['home'] alone the Needs payload reached stripItem and every
+ * Done / Move / Not now failed with "Cannot read properties of undefined (reading 'cards')".
+ */
+export function dropFromHome(cache: Pick<OptimisticCache, 'client'>, itemId: string) {
+  cache.client.setQueriesData<HomePayload>({ queryKey: ['home', 'getHome'] }, (old) => (old?.doNow ? stripItem(old, itemId) : old));
 }
 
 /**

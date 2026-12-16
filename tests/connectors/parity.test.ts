@@ -40,7 +40,7 @@ const relayThroughRuntime: RelayRead = async (connector, tool, fixture) => {
       yield { type: 'result', total_cost_usd: 0, modelUsage: {} } as unknown as SDKMessage;
     })();
   const m = manifestOf(connector);
-  const rt = buildRuntime(tool === 'slack_read_channel' ? manifestOf('watch') : m, { relay: { queryFn, mcpServersFor: (c) => ({ [c === 'org62' ? 'Org62-Sobject-Read' : 'slack']: { type: 'http', url: 'https://mcp.example.test' } }) } });
+  const rt = buildRuntime(tool === 'slack_read_channel' ? manifestOf('watch') : m, { relay: { queryFn, org62Transport: 'mcp', mcpServersFor: (c) => ({ [c === 'org62' ? 'Org62-Sobject-Read' : 'slack']: { type: 'http', url: 'https://mcp.example.test' } }) } });
   return (await rt.call(tool, {})).text;
 };
 

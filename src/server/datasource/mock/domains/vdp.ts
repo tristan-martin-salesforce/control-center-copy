@@ -18,7 +18,8 @@ import { assetTargets, candidateKey, checkTransition, effectiveSlug, slugByAccou
 import { expectedRunUsd, planFindAssets, targetForKey, vdpDetailCandidate } from '@/server/vdp/find';
 import { chatLimitsFromEnv } from '@/server/chat/outputs';
 import type { VdpServerInfo, VdpSnapshot } from '@/lib/vdp/types';
-import { actionDraftFor, gapEntities, vdpActionFor, vdpActionForItem, vdpCoverageAndQueue, vdpCoverageFrom, type CoverageAutopilot } from '@/server/vdp/coverage';
+import { AE_FOLDED_REASON, planAddAe, planRemoveAe, type RemoveAePlan } from '@/server/vdp/owners-remove';
+import { actionDraftFor, capabilitiesOf, gapEntities, vdpActionFor, vdpActionForItem, vdpCoverageAndQueue, vdpCoverageFrom, type CoverageAutopilot } from '@/server/vdp/coverage';
 import { runVdpAutopilot, type AutopilotPort, type AutopilotRunResult } from '@/server/vdp/autopilot';
 import { startVdpPush, type PushRoutePort } from '@/server/vdp/push';
 import { EMPTY_LEDGER, type AutopilotLedger } from '@/engines/vdp/autopilot';
@@ -207,6 +208,11 @@ export class MockVdp {
   }
 
   async draftVdpUpdate({ body }: I<'draftVdpUpdate'>): Promise<Res<'draftVdpUpdate'>> {
+    // "+ Add AE" (a typed email, no item): the same one full-list item a removal makes, folded with a staged AE item
+    if (!body.itemKey && body.op === 'set_vdp_owners' && body.field === 'account_executives' && body.value !== undefined) {
+      const plan = planAddAe({ snap: this.vdpSnapshots().find((s) => s.slug === body.vdpSlug), slug: body.vdpSlug ?? '', emails: body.value.split(/[\s,;]+/), drafts: this.ctx.store.all('drafts'), caps: capabilitiesOf(this.vdpServer()) });
+      return this.stageAeItem(plan, 'vdp.ae.add', `Add AE ${plan.name}: staged for your Apply`);
+    }
     let dest: ActionDestination;
     if (body.itemKey) {
       // One item's Apply, rebuilt from the mirror (D-59): the call the page shows, never the client's ids.
@@ -223,6 +229,22 @@ export class MockVdp {
     const draft = actionDraftFor(dest, { id: id('d'), now: this.ctx.nowIso(), workItemId: body.workItemId ?? null, rendered: (doc) => renderAll(dest, doc) });
     const { entry } = this.ctx.tx({ actor: 'user', action: 'vdp.update.draft', summary: `VDP change for approval: ${actionSummary(dest)}`.slice(0, 200), entity: { type: 'draft', id: draft.id, label: dest.target.label } }, (tx) => tx.put('drafts', draft));
     return { entity: { draft, destination: dest }, auditId: entry?.id ?? null };
+  }
+
+  /** D-106 Remove AE (see the db domain): one `set_vdp_owners` item for your Apply, folded with a staged AE item for the VDP. */
+  async removeVdpAe({ body }: I<'removeVdpAe'>): Promise<Res<'removeVdpAe'>> {
+    const plan = planRemoveAe({ snap: this.vdpSnapshots().find((s) => s.slug === body.vdpSlug), slug: body.vdpSlug, email: body.email, drafts: this.ctx.store.all('drafts'), caps: capabilitiesOf(this.vdpServer()) });
+    return this.stageAeItem(plan, 'vdp.ae.remove', `Remove AE ${plan.name}: staged for your Apply`);
+  }
+
+  /** One AE item (an add or a removal), and the staged one it replaced discarded in the same change set. */
+  private stageAeItem(plan: RemoveAePlan, action: string, summary: string): Res<'draftVdpUpdate'> {
+    const draft = actionDraftFor(plan.dest, { id: id('d'), now: this.ctx.nowIso(), rendered: (doc) => renderAll(plan.dest, doc) });
+    const { entry } = this.ctx.tx({ actor: 'user', action, summary: summary.slice(0, 200), entity: { type: 'draft', id: draft.id, label: plan.dest.target.label } }, (tx) => {
+      tx.put('drafts', draft);
+      if (plan.supersedes) tx.put('drafts', { ...plan.supersedes, status: 'discarded', rejectedReason: AE_FOLDED_REASON });
+    });
+    return { entity: { draft, destination: plan.dest }, auditId: entry?.id ?? null };
   }
 
   /**

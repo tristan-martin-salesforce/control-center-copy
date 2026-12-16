@@ -8,12 +8,12 @@
  *   Slack channels  one 7-day chunk a week per channel: one read, a page more per 20 messages
  *   Org62           opps (2 queries), events, dcs per 7-day chunk, a page more per 50 rows
  *   Gmail, Drive, notes   direct MCP (no model)
- *   classifier      the units rules leave (RULE_SETTLED shares), in large batches (BACKFILL_BUDGET: ~45 units a call),
- *                   the skill prefix cached, the batch uncached, ~70 output tokens a verdict
+ *   classifier      the units rules leave (RULE_SETTLED shares), in large batches (BACKFILL_BUDGET: ~27 units a call),
+ *                   the skill prefix cached, the batch uncached, ~220 output tokens a verdict
  * Every read and call of a first scan follows the one before within minutes, so relay and classifier prefixes are
  * written once per source and read after that.
  */
-import { classifierUsd, relayUsd } from '../interpret/estimate';
+import { classifierUsd, relayUsd, VERDICT_OUT_TOKENS } from '../interpret/estimate';
 
 export interface FirstScanVolume {
   days: number;
@@ -29,7 +29,7 @@ export const RULE_SETTLED = { slackInbox: 0.6, slackChannel: 0.85, gmail: 0.5, d
 /** Tokens of one unit's entry in a batch (header, ≤ 4 context lines, the body; measured on the golden prompts). */
 export const UNIT_TOKENS = { slack: 260, gmail: 420, drive: 300, notes: 120, org62: 120 } as const;
 export const SYSTEM_TOKENS = 2_500;
-export const UNITS_PER_CALL = 45;
+export const UNITS_PER_CALL = 27;
 
 export interface EstimateRow {
   source: string;
@@ -49,7 +49,7 @@ function classify(source: string, units: number, tokensPerUnit: number) {
     const n = i === calls - 1 ? units - UNITS_PER_CALL * (calls - 1) : UNITS_PER_CALL;
     usd += classifierUsd({ systemTokens: SYSTEM_TOKENS, userTokens: n * tokensPerUnit, verdicts: n, cold: i === 0 });
   }
-  return { calls, usd, text: `${units} units / ${UNITS_PER_CALL} a call = ${calls} classifier call(s) × (${SYSTEM_TOKENS} cached + ≤ ${UNITS_PER_CALL * tokensPerUnit} in + ≤ ${UNITS_PER_CALL * 70 + 60} out tokens) = ${money(usd)}` };
+  return { calls, usd, text: `${units} units / ${UNITS_PER_CALL} a call = ${calls} classifier call(s) × (${SYSTEM_TOKENS} cached + ≤ ${UNITS_PER_CALL * tokensPerUnit} in + ≤ ${UNITS_PER_CALL * VERDICT_OUT_TOKENS + 60} out tokens) = ${money(usd)}` };
 }
 
 function relays(n: number, prefixTokens?: number) {

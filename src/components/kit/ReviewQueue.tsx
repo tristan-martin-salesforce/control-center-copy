@@ -28,6 +28,18 @@ export interface ReviewAdapter<T> {
   dismiss?: Act<T>;
   /** `e` when there is no inline editor (open the panel, the composer). */
   edit?: (item: T) => void;
+  /** Take one of the row's choices (keys 1-3, the numbered buttons). The row counts as approved in the batch. */
+  pick?: (item: T, choiceId: string) => void | Promise<unknown>;
+  /** "Apply to the N like it": one call for the rows, one batch, one Undo. */
+  batchLike?: (items: T[]) => void | Promise<unknown>;
+  /** `o`: open the row's source or details (the side panel). */
+  open?: (item: T) => void;
+  /** Whether `e` and `o` have somewhere to go for this row (their buttons hide when not). Default: yes. */
+  openable?: (item: T) => boolean;
+  /** Whether a verb applies to this row (a row whose primary verb is a pick has no `a`). Default: yes. */
+  can?: (verb: ReviewVerb, item: T) => boolean;
+  /** A verb's label for this row ("Log it", "Fix event"); falls back to `labels`. */
+  labelFor?: (verb: ReviewVerb, item: T) => string | undefined;
   /** Revert one batch (the open one). */
   undo: (batch: { verb: ReviewVerb; items: T[] }) => void | Promise<unknown>;
   /** Button labels ("Approve & send", "Accept", "Claim"). */
@@ -42,6 +54,16 @@ export interface ReviewCardContext {
   /** 'new': arrived while you drained · 'gone': handled elsewhere. */
   state?: 'new' | 'gone';
   error?: string;
+  /** Take choice `id` on this row (the numbered buttons in the card; the keys 1-3 do the same). */
+  pick: (choiceId: string) => void;
+}
+
+/** "Apply to the N like it" (rows that share a key): which rows, how each is listed, and why they are alike. */
+export interface ReviewLike<T> {
+  /** Every pending row like `item`, `item` included (fewer than two: nothing is offered). */
+  of: (item: T, pending: T[]) => T[];
+  describe: (item: T) => string;
+  why: (item: T) => string | null;
 }
 
 export interface ReviewQueueProps<T extends { id: string }> {
@@ -53,6 +75,13 @@ export interface ReviewQueueProps<T extends { id: string }> {
   renderEditor?: (item: T, close: () => void) => ReactNode;
   /** "Approve all sure (N)": one batch, after one confirm that lists them. */
   bulk?: { label: string; filter: (item: T) => boolean; describe: (item: T) => string };
+  /** The choices a card offers: keys 1-3 take them (the card draws the buttons). */
+  choicesOf?: (item: T) => ReadonlyArray<{ id: string }>;
+  like?: ReviewLike<T>;
+  /** The header's second fact over the rows still to do ("~7 min left"). */
+  meta?: (pending: T[]) => string | null;
+  /** The terminal screen's body (hand-offs); the default is the summary line. */
+  renderDone?: (s: { summary: Record<ReviewVerb, number>; done: number }) => ReactNode;
   /** The terminal screen's clock: "Next check in N min". */
   nextCheckMin?: number | null;
   onExit?: () => void;
@@ -89,10 +118,11 @@ const VERB_PAST: Record<ReviewVerb, string> = { approve: 'Approved', snooze: 'Sn
 const EDITABLE = 'input,textarea,select,[contenteditable="true"]';
 const errorText = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Something went wrong. Nothing was changed.');
 
-export function ReviewQueue<T extends { id: string }>({ title, items, adapter, renderCard, renderEditor, bulk, nextCheckMin, onExit, toastMs = 8_000, autoFocus = true, className }: ReviewQueueProps<T>) {
+export function ReviewQueue<T extends { id: string }>({ title, items, adapter, renderCard, renderEditor, bulk, choicesOf, like, meta, renderDone, nextCheckMin, onExit, toastMs = 8_000, autoFocus = true, className }: ReviewQueueProps<T>) {
   const [m, send] = useReducer(reduce, items, (xs: T[]) => initQueue(xs.map((x) => x.id)));
   const [editing, setEditing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [liking, setLiking] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   /** Every row seen (acted rows leave `items`, but Undo and the summary still need them). */
@@ -118,25 +148,52 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
     return () => clearTimeout(t);
   }, [batchKey, toastMs]);
 
-  const verbs: ReviewVerb[] = ['approve', ...(adapter.snooze ? (['snooze'] as const) : []), ...(adapter.dismiss ? (['dismiss'] as const) : [])];
-  const label = (v: ReviewVerb) => adapter.labels?.[v] ?? VERB_LABEL[v];
+  const label = (v: ReviewVerb, item?: T | null) => (item ? adapter.labelFor?.(v, item) : undefined) ?? adapter.labels?.[v] ?? VERB_LABEL[v];
+  const can = (v: ReviewVerb, item: T) => (adapter.can ? adapter.can(v, item) : true);
   const past = (v: ReviewVerb) => adapter.past?.[v] ?? VERB_PAST[v];
   const current = m.cursor ? seen.current.get(m.cursor) ?? null : null;
   const gone = !!current && m.gone.includes(current.id);
   const progress = progressOf(m);
   const pending = pendingOf(m);
+  const pendingItems = pending.filter((id) => !m.gone.includes(id)).map((id) => seen.current.get(id)).filter((x): x is T => !!x);
+  const alike = like && current && !gone && adapter.batchLike ? like.of(current, pendingItems) : [];
+  const choices = current && !gone ? (choicesOf?.(current) ?? []) : [];
   const sure = bulk ? pending.filter((id) => !m.gone.includes(id)).map((id) => seen.current.get(id)).filter((x): x is T => !!x && bulk.filter(x)) : [];
 
   const act = (verb: ReviewVerb) => {
     const fn = adapter[verb];
-    if (!current || gone || !fn) return;
+    if (!current || gone || !fn || !can(verb, current)) return;
     setEditing(null);
+    setLiking(false);
     setNotice(null);
     send({ t: 'act', id: current.id, verb });
     const item = current;
     Promise.resolve()
       .then(() => fn(item))
       .catch((e: unknown) => send({ t: 'fail', id: item.id, message: errorText(e) }));
+  };
+  const pick = (choiceId: string) => {
+    const fn = adapter.pick;
+    if (!current || gone || !fn) return;
+    setEditing(null);
+    setLiking(false);
+    setNotice(null);
+    send({ t: 'act', id: current.id, verb: 'approve' });
+    const item = current;
+    Promise.resolve()
+      .then(() => fn(item, choiceId))
+      .catch((e: unknown) => send({ t: 'fail', id: item.id, message: errorText(e) }));
+  };
+  const applyLike = () => {
+    const take = alike;
+    setLiking(false);
+    if (take.length < 2 || !adapter.batchLike) return;
+    send({ t: 'many', ids: take.map((x) => x.id), verb: 'approve' });
+    Promise.resolve()
+      .then(() => adapter.batchLike!(take))
+      .catch((e: unknown) => {
+        for (const item of take) send({ t: 'fail', id: item.id, message: errorText(e) });
+      });
   };
   const approveMany = () => {
     const take = sure;
@@ -157,10 +214,12 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
       .then(() => adapter.undo({ verb: b.verb, items: back }))
       .catch((e: unknown) => setNotice(`Couldn't undo: ${errorText(e)}`));
   };
+  /** `e` and `o` have somewhere to go for this row (an adapter without `openable` always does). */
+  const reachable = !!current && (adapter.openable ? adapter.openable(current) : true);
   const edit = () => {
     if (!current || gone) return;
     if (renderEditor) setEditing(current.id);
-    else adapter.edit?.(current);
+    else if (reachable) adapter.edit?.(current);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -168,10 +227,14 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
     const k = e.key;
     if (k === 'Escape') {
       if (confirming) setConfirming(false);
+      else if (liking) setLiking(false);
       else if (editing) setEditing(null);
       else onExit?.();
-    } else if (confirming) return;
+    } else if (confirming || liking) return;
     else if (k === 'a') act('approve');
+    else if (/^[1-3]$/.test(k) && adapter.pick && choices[Number(k) - 1]) pick(choices[Number(k) - 1]!.id);
+    else if (k === 'o' && adapter.open && current && reachable) adapter.open(current);
+    else if (k === 'l' && alike.length > 1) setLiking(true);
     else if (k === 's' && adapter.snooze) act('snooze');
     else if (k === 'x' && adapter.dismiss) act('dismiss');
     else if (k === 'e') edit();
@@ -203,6 +266,11 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
         <span className="text-body text-muted tabular-nums" data-testid="review-progress">
           {!progress.total ? 'All clear' : current ? `${progress.position} of ${progress.total}` : `${progress.total} of ${progress.total}`}
         </span>
+        {meta && pendingItems.length ? (
+          <span className="text-body text-muted tabular-nums" data-testid="review-meta">
+            {meta(pendingItems)}
+          </span>
+        ) : null}
         <span role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done} className="flex h-1.5 min-w-24 flex-1 basis-40 gap-0.5 overflow-hidden rounded-full">
           {m.order.map((id) => (
             <span key={id} className={cn('h-full flex-1', m.acted[id] ? 'bg-accent' : id === m.cursor ? 'bg-ink-400' : 'bg-line-strong')} />
@@ -260,7 +328,36 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
                 </Button>
               </p>
             ) : null}
-            <div className="p-5">{renderCard(current, { position: progress.position, total: progress.total, state: gone ? 'gone' : m.fresh.includes(current.id) ? 'new' : undefined, error: m.failed[current.id] })}</div>
+            <div className="p-5">{renderCard(current, { position: progress.position, total: progress.total, state: gone ? 'gone' : m.fresh.includes(current.id) ? 'new' : undefined, error: m.failed[current.id], pick })}</div>
+            {alike.length > 1 && like ? (
+              <div className="border-t border-line px-5 py-3" data-testid="review-like">
+                {liking ? (
+                  <div className="flex flex-col gap-2">
+                    <p className="text-body text-fg">
+                      <b className="font-bold text-fg-heading">These {alike.length} rows get the same answer</b>
+                      {like.why(current) ? <span className="text-muted"> · {like.why(current)}</span> : null}
+                    </p>
+                    <ul className="max-h-44 list-disc space-y-0.5 overflow-auto pl-5 text-body text-fg">
+                      {alike.map((x) => (
+                        <li key={x.id}>{like.describe(x)}</li>
+                      ))}
+                    </ul>
+                    <div className="flex gap-2">
+                      <Button variant="primary" size="sm" onClick={applyLike} data-testid="review-like-go">
+                        Apply to these {alike.length}
+                      </Button>
+                      <Button variant="quiet" size="sm" onClick={() => setLiking(false)} kbd="esc">
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button variant="quiet" size="sm" onClick={() => setLiking(true)} kbd="l" data-testid="review-like-open">
+                    Apply to the {alike.length} like it
+                  </Button>
+                )}
+              </div>
+            ) : null}
             {editing === current.id && renderEditor ? <div className="border-t border-line p-5">{renderEditor(current, () => setEditing(null))}</div> : null}
           </article>
         ) : (
@@ -272,6 +369,7 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
                 .map(([v, n]) => `${n} ${past(v).toLowerCase()}`)
                 .join(' · ') || 'Nothing waiting.'}
             </p>
+            {renderDone ? renderDone({ summary: summaryOf(m), done: progress.done }) : null}
             {nextCheckMin != null ? <p className="text-caption text-muted">Next check in {nextCheckMin} min.</p> : null}
             {onExit ? (
               <Button variant="secondary" size="sm" onClick={onExit} className="mt-2">
@@ -288,14 +386,22 @@ export function ReviewQueue<T extends { id: string }>({ title, items, adapter, r
       </div>
 
       {current && !confirming ? (
-        <footer className="flex flex-wrap items-center justify-center gap-1 border-t border-line px-6 py-3" aria-label="Keys">
-          {verbs.map((v) => (
-            <KeyButton key={v} k={v === 'approve' ? 'a' : v === 'snooze' ? 's' : 'x'} label={label(v)} onClick={() => act(v)} disabled={gone} primary={v === 'approve'} />
-          ))}
-          {renderEditor || adapter.edit ? <KeyButton k="e" label="Edit" onClick={edit} disabled={gone} /> : null}
+        <footer className="cc-scroll flex items-center justify-start gap-1 overflow-x-auto border-t border-line px-4 py-3 sm:flex-wrap sm:justify-center sm:px-6" aria-label="Keys">
+          <KeyButton k="a" label={label('approve', current)} onClick={() => act('approve')} disabled={gone || !can('approve', current)} primary />
+          {choices.length && adapter.pick ? (
+            <span className="inline-flex h-9 shrink-0 items-center gap-1.5 px-2 text-body font-bold text-muted" data-testid="review-pick-hint">
+              <Kbd>1</Kbd>
+              {choices.length > 1 ? <Kbd>{Math.min(3, choices.length)}</Kbd> : null}
+              Pick
+            </span>
+          ) : null}
+          {renderEditor || (adapter.edit && reachable) ? <KeyButton k="e" label="Edit" onClick={edit} disabled={gone} /> : null}
+          {adapter.snooze ? <KeyButton k="s" label={label('snooze', current)} onClick={() => act('snooze')} disabled={gone || !can('snooze', current)} /> : null}
+          {adapter.dismiss ? <KeyButton k="x" label={label('dismiss', current)} onClick={() => act('dismiss')} disabled={gone || !can('dismiss', current)} /> : null}
+          <KeyButton k="z" label="Undo" onClick={undo} disabled={!m.batch} />
           <KeyButton k="k" label="Back" onClick={() => send({ t: 'move', dir: -1 })} />
           <KeyButton k="j" label="Skip" onClick={() => send({ t: 'move', dir: 1 })} />
-          <KeyButton k="z" label="Undo" onClick={undo} disabled={!m.batch} />
+          {adapter.open && reachable ? <KeyButton k="o" label="Open" onClick={() => adapter.open!(current)} /> : null}
         </footer>
       ) : null}
       {toast ? <div className="pointer-events-none absolute inset-x-0 bottom-20 flex justify-center">{toast}</div> : null}
@@ -311,7 +417,7 @@ function KeyButton({ k, label, onClick, disabled, primary }: { k: string; label:
       disabled={disabled}
       data-key={k}
       className={cn(
-        'inline-flex h-9 items-center gap-2 rounded-md px-3 text-body font-bold focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-default disabled:opacity-50',
+        'inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-body font-bold focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-default disabled:opacity-50',
         primary ? 'bg-accent text-on-accent enabled:hover:bg-accent-hover' : 'text-fg enabled:hover:bg-surface-muted',
       )}
     >

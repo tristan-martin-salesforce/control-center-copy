@@ -31,10 +31,10 @@ export class DbNeeds {
   }
 
   // ---- The Needs-you queue (01 R1, D-86; db/needs.ts): a composition over the methods above ----------------
-  async listNeeds(_i: I<'listNeeds'>): Promise<Res<'listNeeds'>> {
+  async listNeeds(i: I<'listNeeds'>): Promise<Res<'listNeeds'>> {
     // its ten page reads share ONE model (they loaded one each: 11 loads per request before p4-page-scoped-reads)
     // and inside the read memo, the helpers its providers share (the VDP mirror, my book, DC requests) read once
-    return withReadMemo(() => this.ctx.reads.run(NEEDS, () => listNeedsVia(this.ctx.ds, this.ctx.now())));
+    return withReadMemo(() => this.ctx.reads.run(NEEDS, () => listNeedsVia(this.ctx.ds, this.ctx.now(), i?.query)));
   }
 
   async decideNeedRow(i: I<'decideNeedRow'>): Promise<Res<'decideNeedRow'>> {

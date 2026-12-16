@@ -14,7 +14,8 @@ import type { GoogleTools } from '@/connectors/google/client';
 import type { Db } from '@/db/client';
 import { renderPersonaBlock } from '@/personas';
 import { loadPersona } from '@/server/datasource/db/store/persona';
-import { restrictedTools, SLACK_SCAN_TOOLS, traversalMcpServers } from '@/llm/mcp-config';
+import { restrictedTools, SLACK_SCAN_TOOLS } from '@/llm/mcp-config';
+import { agentMcpServers } from '@/llm/org62-agent-tool';
 import { SdkResearchAgent, type ResearchAgent } from '@/llm/readin/agent';
 import { READIN_MODEL } from '@/llm/readin/prompt';
 import type { LedgerSearch } from '@/llm/readin/tools';
@@ -74,7 +75,7 @@ export interface ChatResearchDeps {
   external?: () => { servers: Record<string, McpServerConfig>; tools: string[]; unavailable: string[] };
 }
 
-function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: string[]; unavailable: string[] } {
+export function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: string[]; unavailable: string[] } {
   const servers: Record<string, McpServerConfig> = {};
   const tools: string[] = [];
   const unavailable: string[] = [];
@@ -83,7 +84,7 @@ function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: s
     ['org62', RESEARCH_ORG62_TOOLS, 'Org62'],
   ] as const) {
     try {
-      Object.assign(servers, traversalMcpServers(connector) as Record<string, McpServerConfig>);
+      Object.assign(servers, agentMcpServers(connector) as Record<string, McpServerConfig>);
       tools.push(...restrictedTools(connector, allow).allowedTools);
     } catch {
       unavailable.push(label);

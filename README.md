@@ -21,7 +21,7 @@ A personal-ops cockpit for Salesforce sellers that runs on your own Mac. It read
   ```
 - **Claude Code**, signed in, with two MCP servers. The app reads Slack and Org62 through them:
   - `slack`: `claude mcp login slack`
-  - `Org62-Sobject-Read`: `claude mcp login Org62-Sobject-Read`
+  - Org62: the claude.ai connector "Salesforce - Beta" (enable it in claude.ai, Settings, Connectors), read in its own Claude config dir signed in to your claude.ai account: `CLAUDE_CONFIG_DIR="$HOME/Library/Application Support/command-center/claude-org62" claude auth login --claudeai`. Fallback (`CC_ORG62_TRANSPORT=mcp`): `claude mcp login Org62-Sobject-Read`
 - **devbar**, for Google (Gmail, Calendar, Drive, Gemini notes):
   ```bash
   devbar auth login

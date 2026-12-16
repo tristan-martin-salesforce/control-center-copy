@@ -28,7 +28,8 @@ import type { ReadIn, ReadInEntity, ReadInProgress, ReadInTrigger } from '@/cont
 import { READIN_DEFAULTS, readInModelFor } from '@/contract';
 import { ledgerHash, recordDecision, reserveBudget } from '@/db/ledger';
 import type { GoogleTools } from '@/connectors/google/client';
-import { restrictedTools, traversalMcpServers } from '@/llm/mcp-config';
+import { restrictedTools } from '@/llm/mcp-config';
+import { agentMcpServers } from '@/llm/org62-agent-tool';
 import { SdkResearchAgent, type ResearchAgent } from '@/llm/readin/agent';
 import { buildReadInContext, contextUrls } from '@/llm/readin/context';
 import { destinationFor, destinationLabel, docFromReplyText, previewOf, toReadIn } from '@/llm/readin/map';
@@ -79,7 +80,7 @@ export function resetReadInConfig(): void {
   deps = {};
 }
 
-function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: string[]; unavailable: string[] } {
+export function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: string[]; unavailable: string[] } {
   const servers: Record<string, McpServerConfig> = {};
   const tools: string[] = [];
   const unavailable: string[] = [];
@@ -88,7 +89,7 @@ function defaultExternal(): { servers: Record<string, McpServerConfig>; tools: s
     ['org62', READIN_ORG62_TOOLS, 'Org62'],
   ] as const) {
     try {
-      Object.assign(servers, traversalMcpServers(connector) as Record<string, McpServerConfig>);
+      Object.assign(servers, agentMcpServers(connector) as Record<string, McpServerConfig>);
       tools.push(...restrictedTools(connector, allow).allowedTools);
     } catch {
       unavailable.push(label);

@@ -10,12 +10,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { NeedsPayload, type HomeCard, type HomeMoveIt, type HomePayload, type HomeRespond } from '@/contract';
 import { needsCount } from '@/engines/needs/count';
 import { navCount } from '@/components/shell/Sidebar';
+import { needsYouCount, reviewCount, withoutReviewedVdp } from '@/components/review/model';
 import { NAV_GROUPS } from '@/components/shell/nav';
 import { matchRoute } from '@/components/shell/routes';
 import { createMockDataSource, type MockDataSource } from '@/server/datasource/mock';
 import { $, $$, cleanup, click, render } from '../../src/components/composer/__tests__/dom';
 
-const nav = vi.hoisted(() => ({ navigate: vi.fn(), search: new URLSearchParams(), openDetails: vi.fn(), needs: null as unknown }));
+const nav = vi.hoisted(() => ({ navigate: vi.fn(), search: new URLSearchParams(), openDetails: vi.fn(), needs: null as unknown, review: undefined as unknown }));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
@@ -31,6 +32,9 @@ vi.mock('@/components/today/TodayPage', () => ({
     h('div', { 'data-today-view': '', 'data-embedded': embedded ? '1' : '0' }, h('button', { type: 'button', 'data-plan-key': '', onClick: () => onPlanKey?.() }, 'p')),
   TodayPage: () => h('div', { 'data-today-view': '', 'data-embedded': '0' }),
 }));
+// the Review today button reads its own query (tests/review); this page test has no QueryClient
+vi.mock('@/components/review/ReviewTodayEntry', () => ({ ReviewTodayEntry: () => null }));
+vi.mock('@/components/review/useReviewNeeds', () => ({ useReviewNeeds: () => ({ q: {}, rows: nav.review }) }));
 vi.mock('@/components/needs/useNeeds', () => ({
   useNeeds: () => ({ data: nav.needs, isError: false, refetch: vi.fn() }),
   useNeedActions: () => ({ run: vi.fn(), decideAsync: vi.fn(), pending: false }),
@@ -90,16 +94,18 @@ describe('Home ▸ Plan: the folded Today', () => {
 });
 
 describe('Needs you: grouped, one count', () => {
-  it('the header is the queue’s total, the same number as the sidebar; Today is open, the other groups are folded', async () => {
+  it('the header is the Review’s today count, the same number as the sidebar; Today is open, the other groups are folded', async () => {
     const q = NeedsPayload.parse(await ds.listNeeds({} as never));
+    const review = NeedsPayload.parse(await ds.listNeeds({ query: { scope: 'all' } } as never)).rows;
     nav.needs = q;
+    nav.review = review;
     const { container } = await render(h(HomeNeeds));
     const homeItem = NAV_GROUPS[0]!.items.find((i) => i.href === '/')!;
-    const sidebar = navCount(undefined, homeItem.count, needsCount(q));
-    expect($('[data-testid="home-needs-count"]', container)!.textContent).toBe(String(q.total));
-    expect(sidebar).toBe(q.total);
-    expect($('[data-testid="needs-home"]', container)!.getAttribute('data-needs-total')).toBe(String(q.total));
-    const groups = groupNeeds(q.rows);
+    const sidebar = navCount(undefined, homeItem.count, needsYouCount(review, needsCount(q)));
+    expect($('[data-testid="home-needs-count"]', container)!.textContent).toBe(String(reviewCount(review)));
+    expect(sidebar).toBe(reviewCount(review));
+    expect($('[data-testid="needs-home"]', container)!.getAttribute('data-needs-total')).toBe(String(reviewCount(review)));
+    const groups = groupNeeds(withoutReviewedVdp(q.rows, review));
     expect($('[data-testid="home-needs-groups"]', container)!.textContent).toBe(groups.map((g) => `${g.label} ${g.rows.length}`).join(' · '));
     // the first group is open with at most 3 rows; the rest are one click each
     expect($$('[data-testid="need-row"]', container).length).toBeLessThanOrEqual(3);

@@ -4,7 +4,7 @@
 import type { DbCtx } from '../ctx';
 import { WHOLE, I, Res } from '../shared';
 import { and, eq, sql } from 'drizzle-orm';
-import type { ActivityEntry, OppOption, TimeWeek } from '@/contract';
+import type { ActivityEntry, OppOption, PatchActivityRequest, TimeWeek } from '@/contract';
 import { localDay as localDayOf } from '@/engines/activity/time';
 import type { Tx } from '@/db/client';
 import { enqueueJob } from '@/db/queue';
@@ -38,6 +38,7 @@ import { dbPreflightContextFor } from '../store/canvas-preflight';
 import { isPendingLogCanvas, preflightDraft } from '@/server/time/canvas-preflight';
 import { resolvedEntry, resolvedSummary } from '@/server/time/relog';
 import { buildActivityLog } from '../../activity-log';
+import { approvableIds, settledVia } from '../../settled';
 import { logCanvasesOf } from '../../log-canvases';
 import { fmtHM } from '../views';
 import { oppOptionsView, timeLedgerView, timeWeekView } from '@/server/views/time';
@@ -258,6 +259,54 @@ export class DbTime {
     return { entity: this.suggested(m, [m.get('activity', params.id)!])[0]!, auditId: r.auditId };
   }
 
+  // ---- D-104 (Phase 2): settled rows, and one answer for the rows like it (each ONE change set) -------------------
+  async getSettledRows(_i: I<'getSettledRows'>): Promise<Res<'getSettledRows'>> {
+    return settledVia(this.ctx.ds, this.ctx.now());
+  }
+
+  async approveActivities({ body }: I<'approveActivities'>): Promise<Res<'approveActivities'>> {
+    const ids = approvableIds(await settledVia(this.ctx.ds, this.ctx.now()), body.ids);
+    if (!ids.ok.length) return { entity: { approved: [], skipped: ids.skipped }, auditId: null };
+    const r = await this.patchMany('activity.approve_settled', `Approved ${ids.ok.length} settled ${ids.ok.length === 1 ? 'row' : 'rows'}`, ids.ok.map((id) => ({ id, patch: { status: 'approved' as const } })));
+    return { entity: { approved: ids.ok, skipped: ids.skipped }, auditId: r.undoable ? r.auditId : null };
+  }
+
+  async previewCorrection({ query }: I<'previewCorrection'>): Promise<Res<'previewCorrection'>> {
+    return this.ctx.ds.attribution.previewCorrection(query.entryId, query.oppId);
+  }
+
+  async applyCorrection({ body }: I<'applyCorrection'>): Promise<Res<'applyCorrection'>> {
+    const { alsoFixes } = await this.ctx.ds.attribution.previewCorrection(body.entryId, body.oppId);
+    const would = new Set(alsoFixes.map((a) => a.id));
+    const also = [...new Set(body.alsoIds)].filter((id) => id !== body.entryId && would.has(id));
+    const skipped = [...new Set(body.alsoIds)].filter((id) => !also.includes(id)).map((id) => ({ id, why: 'The rule no longer moves it (it changed, or you set it yourself)' }));
+    const items = [{ id: body.entryId, patch: { oppId: body.oppId }, learn: true }, ...also.map((id) => ({ id, patch: { oppId: body.oppId } }))];
+    const r = await this.patchMany('activity.correction', also.length ? `Set the opp on ${items.length} rows` : 'Edited log row', items);
+    const m = await this.ctx.model(WHOLE);
+    await this.ctx.ds.attribution.ensureExtras(m);
+    return { entity: { applied: items.map((x) => x.id), skipped }, auditId: r.undoable ? r.auditId : null };
+  }
+
+  /** The rows' patches, each exactly PATCH /activity/:id's (locks, internal-ness, canvas unstage), in ONE change set. `learn`: the attribution engine learns from that row only. */
+  private async patchMany(action: string, summary: string, items: ReadonlyArray<{ id: string; patch: PatchActivityRequest['patch']; learn?: boolean }>) {
+    const r = await this.ctx.mutate({ action, summary, entity: { type: 'activity_entry', id: items[0]!.id } }, async (w, model) => {
+      for (const it of items) {
+        const cur = model.get('activity', it.id);
+        if (!cur) throw notFound('Activity entry', it.id);
+        const tp = targetPatch(cur, it.patch);
+        const opp = tp.oppId ? model.get('opps', tp.oppId) : undefined;
+        const { next, newLocks } = patchedEntry(cur, it.patch, opp ? { name: opp.name, accountName: model.get('accounts', opp.accountId)?.name ?? null } : null, null);
+        const oppAccount = next.oppId ? (model.get('accounts', model.get('opps', next.oppId)?.accountId ?? '')?.name ?? null) : null;
+        await updateActivity(w, model.extra.vocab, cur, next, { bump: true, lock: newLocks }, oppAccount);
+        if (it.learn && (tp.oppId !== undefined || tp.internal)) await this.ctx.ds.attribution.learnFromRow(w, model, cur, next);
+        await this.unstageEdited(w, model, it.id);
+      }
+      await w.tx.update(changeSets).set({ summary }).where(eq(changeSets.id, w.cs.id));
+    });
+    this.ctx.bus.publishTables(['activity_entries'], items.map((x) => x.id), action);
+    return r;
+  }
+
   /** TL-25: the canvas item holding this row, re-rendered without it (discarded when it was the last row). */
   private async unstageEdited(w: WriteCtx, model: ReadModel, rowId: string): Promise<void> {
     const holder = canvasHolds(model.all('drafts')).rows.get(rowId);
@@ -338,6 +387,8 @@ export class DbTime {
         const added = await this.ctx.ds.deals.putOrg62Opp(w, rec);
         oppId = added.id;
         accountName = added.accountName ?? accountName;
+        // a deliberate add (the meeting or row it was linked to names it): a reason to propose a DC on it
+        await this.ctx.ds.attribution.noteAddedOpps(w, [{ oppId: added.id, label: cur.description }]);
       }
       const next: ActivityEntry = {
         ...cur,

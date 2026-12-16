@@ -263,6 +263,25 @@ describe('delivery', () => {
     await expect(liveOutboxTransport({ vdp: null }).callTool({ server: 'vdp-app-fir', tool: 'update_use_case', args: {} })).rejects.toThrow(OutboxLiveDisabledError);
   });
 
+  it('D-106 Remove AE: a shorter AE list is the same guarded call: dry run records it, a live write needs the approval, an empty list is never sendable', async () => {
+    const live = ['ana@example.com', 'bo@example.com'];
+    const rm = act({ useCaseId: null, field: 'account_executives', before: live, value: ['ana@example.com'], changes: [{ field: 'account_executives', before: live, value: ['ana@example.com'] }], itemKey: 'acme:owners:ae:remove' }, 'vdp.set_vdp_owners');
+    const payload = payloadFor(rm, EMPTY, 'send');
+    expect(payload).toMatchObject({ tool: 'set_vdp_owners', args: { vdp_id: '11111111-1111-4111-8111-111111111111', account_executives: ['ana@example.com'] } });
+    const sim = new SimulatedOutboxTransport(() => new Date(AT));
+    const engine = new OutboxDelivery({ gateway: new OutboxGateway(sim), now: () => new Date(AT), isDryRun: () => false });
+    const confirmation = confirmFor(payload);
+    const dry = engine.prepare({ draftId: 'd1', draftVersion: 1, destination: rm, mode: 'send', payload, dryRun: true, attemptNo: 1, confirmation });
+    expect(await engine.deliver(dry, confirmation)).toMatchObject({ state: 'dry_run_delivered', dryRun: true, toolCall: { tool: 'set_vdp_owners', args: { account_executives: ['ana@example.com'] } } });
+    expect(sim.calls).toEqual([]);
+    // a live write with a wrong token reaches no tool
+    const gw = new OutboxGateway(sim);
+    await expect(gw.write({ draftId: 'd1', channel: 'vdp', mode: 'send', payload }, { ...confirmation, token: 'wrong' } as never)).rejects.toThrow();
+    expect(sim.calls).toEqual([]);
+    const none = vdpActionPayload(act({ useCaseId: null, field: 'account_executives', before: live, value: [], changes: [{ field: 'account_executives', before: live, value: [] }] }, 'vdp.set_vdp_owners'));
+    expect(none).toMatchObject({ args: null, invalid: expect.stringContaining('never clears') });
+  });
+
   it('Settings → Sending: VDP is always send (Apply), dry-run still ON by default', () => {
     expect(sendingOf(undefined)).toMatchObject({ dryRun: true, channels: { vdp: { mode: 'send' } } });
     expect(sendingOf({ channels: { slack: { mode: 'draft' }, gmail: { mode: 'draft' }, vdp: { mode: 'draft' } } } as never).channels.vdp.mode).toBe('send');

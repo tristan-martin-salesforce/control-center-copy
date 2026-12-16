@@ -9,7 +9,7 @@ import { DEFAULT_AUTOPILOT_ASSET_HOSTS, DEFAULT_VDP_AUTOPILOT_STATE, VdpActionIn
 import { actionDoc, actionSummary } from '@/lib/actions';
 import { matchLookup } from '@/engines/vdp/assets';
 import { assetPolicy, decorateCoverage, EMPTY_LEDGER, type AutopilotItem, type AutopilotLedger, type AutopilotSettings } from '@/engines/vdp/autopilot';
-import { explainOwnerRefusals, ownersCallOf, vdpPeople, type OwnersCall } from '@/engines/vdp/owners';
+import { explainOwnerRefusals, ownersCallOf, vdpPeople, type OwnersCall, type VdpPeople } from '@/engines/vdp/owners';
 import { computeVdpGaps, GENERATE_INPUTS, DEFAULT_REQUIRED_FIELDS, vdpLabel, type GapAccount, type GapOpp, type GapVdpRow, type SpecialistAe } from '@/engines/vdp/gaps';
 import type { IdentityJudgment, IdentityOverride } from '@/engines/vdp/identity';
 import type { AccountHierarchy } from '@/lib/accounts/hierarchy';
@@ -17,6 +17,7 @@ import { vdpDraftRefs, vdpItemKeyOf, vdpStatusOf, vdpSummary, nextReadAt } from 
 import { idSources, itemKey, newVdpSlug, vdpSteps, type DraftRef, type IdSources } from '@/engines/vdp/steps';
 import { suggestionFor } from '@/engines/vdp/suggest';
 import { buildVdpTree } from '@/engines/vdp/tree';
+import { derivePushHistory } from '@/lib/vdp/push-history';
 import { unsupportedReason, vdpCapabilities, type VdpCapabilities } from '@/lib/vdp/capabilities';
 import { isHttpUrl, VDP_CREATE_USE_CASE_FIELDS, VDP_FIELD_LABEL, VDP_HEADER_FIELDS, VDP_UPDATE_USE_CASE_FIELDS, coerceVdpValue, showVdpValue, type VdpOp } from '@/lib/vdp/payload';
 import type { VdpServerInfo, VdpSnapshot, VdpUseCase } from '@/lib/vdp/types';
@@ -218,7 +219,9 @@ export function vdpCoverageAndQueue(input: Parameters<typeof vdpCoverageFrom>[0]
     const steps = steps0.map((s) => {
       const uc = s.gaps[0]?.useCaseId ? snap.useCases.find((u) => u.id === s.gaps[0]!.useCaseId) : null;
       const suggestion = s.state === 'todo' || s.state === 'staged' ? suggestionFor(s, { useCase: uc, stakeholders: snap.stakeholders, opps: linkedOpps, companyName: snap.company.name, now: input.now }) : null;
-      return suggestion ? { ...s, suggestion } : s;
+      const noted = suggestion ? { ...s, suggestion } : s;
+      // D-106: an AE VDP has not shown the app yet may not have a VDP account, and one such email fails the WHOLE call
+      return noted.kind === 'ae' && (noted.state === 'todo' || noted.state === 'blocked') ? withUnknownAeNote(noted, people) : noted;
     });
     // each asset to add as its own change, with who adds it (autopilot only the strongest http(s) links); VD-31: one the
     // app added that VDP no longer shows was removed there by a person: never added again
@@ -264,6 +267,7 @@ export function vdpCoverageAndQueue(input: Parameters<typeof vdpCoverageFrom>[0]
       tree: buildVdpTree({ vdps: sorted, notInVdp: cov.notInVdp, identities }),
       push: pushes.find((r) => r.id === input.push?.id) ?? input.push ?? pushes[0] ?? null,
       pushes,
+      pushHistory: derivePushHistory(pushes, Date.parse(input.now)),
       identities,
       signIn: input.signIn ?? input.autopilot?.auth ?? null,
       tombstones: gone
@@ -278,6 +282,22 @@ export function vdpCoverageAndQueue(input: Parameters<typeof vdpCoverageFrom>[0]
     // judges them and this view agree on every unit's key and hash
     identityPending: res.identity.pending,
   };
+}
+
+/**
+ * D-106: the pre-check on an AE item. VDP's set_vdp_owners fails the WHOLE call (nothing saved) when one email has no
+ * active VDP account, and the app has no read of VDP's users; what it knows is who VDP showed it on any VDP it read. A
+ * person to add that VDP never showed is named on the item, so the push does not find out by failing.
+ */
+export function withUnknownAeNote(s: VdpStep, people: VdpPeople): VdpStep {
+  const fx = s.apply?.fields.find((f) => f.field === 'account_executives');
+  const next = (Array.isArray(fx?.suggested) ? fx!.suggested : []).map((e) => e.toLowerCase());
+  const had = new Set((Array.isArray(fx?.current) ? fx!.current : []).map((e) => e.toLowerCase()));
+  const unknown = next.filter((e) => !had.has(e) && !people.inVdp.has(e));
+  if (!unknown.length) return s;
+  const who = unknown.map((e) => people.names.get(e) ?? e).join(', ');
+  const note = `VDP has not shown ${who} on any VDP yet. If ${unknown.length === 1 ? 'they have' : 'none of them has'} no VDP account, VDP refuses the whole list: add them in VDP first.`;
+  return { ...s, detail: [s.detail, note].filter(Boolean).join(' ') };
 }
 
 const STATE_ORDER = { open: 0, waiting: 1, waiting_dc: 2, done: 3, past: 4 } as const;
@@ -391,11 +411,11 @@ const HEADER_KEY: Record<string, keyof VdpSnapshot> = {
 };
 
 /** The VDP tab a change lands on (the target's deep link). */
-function tabLink(snap: Pick<VdpSnapshot, 'url'> | null | undefined, tab: string): string | null {
+export function tabLink(snap: Pick<VdpSnapshot, 'url'> | null | undefined, tab: string): string | null {
   return snap?.url ? `${snap.url}${snap.url.includes('?') ? '&' : '?'}tab=${tab}` : null;
 }
 
-function destination(op: VdpOp, target: { label: string; url: string | null }, input: VdpActionInput): ActionDestination {
+export function destination(op: VdpOp, target: { label: string; url: string | null }, input: VdpActionInput): ActionDestination {
   const changes = (input.changes.length ? input.changes : [{ field: input.field, before: input.before, value: input.value }]).map((c) => ({ label: VDP_FIELD_LABEL[c.field] ?? c.field, before: showVdpValue(c.before), after: showVdpValue(c.value) }));
   return { kind: 'action', action: `vdp.${op}`, target, input, changes, text: null };
 }

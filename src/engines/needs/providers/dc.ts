@@ -6,6 +6,7 @@
  * (an AE, D-55) gets none.
  */
 import type { DcSuggestion, NeedRow } from '@/contract';
+import { batchKeyOf, clip, ESTIMATE_SEC, evidenceKindOf, evidenceOf } from '../review';
 import { callVerb, isSnoozed, needRow, sinceOf, verb } from '../row';
 import type { NeedProvider, NeedsContext } from '../types';
 import { KIND_URGENCY } from '../urgency';
@@ -35,6 +36,20 @@ function rowOf(s: DcSuggestion, ctx: NeedsContext): NeedRow {
     estimateMin: 1,
     confidence: s.preTicked ? 'sure' : 'likely',
     subject: `opp:${s.oppId}`,
+    // Daily Review (D-104): one question, its evidence, the claim as the suggestion; a DC is money (tier 1, Org62 lane)
+    question: split === null ? `Agree a split for the DC on ${s.oppName}?` : `Claim ${split}% of the DC on ${s.oppName}?`,
+    evidence: evidenceOf([
+      ...(s.evidence ?? []).slice(0, 4).map((e) => ({ label: e.label, url: e.url ?? null, at: e.at ?? null, kind: evidenceKindOf(e.label) })),
+      ...(s.reasons ?? []).slice(1, 3).map((r) => ({ label: 'Why', detail: clip(r.text), kind: 'other' as const })),
+      (s.context?.dcs ?? []).length ? { label: 'Other DCs on it', detail: clip(s.context!.dcs.map((d) => `${d.ownerName}${d.split ? ` ${d.split}%` : ''}`).join(', ')), kind: 'org62' as const } : null,
+    ]),
+    suggestion: { label: split ? `Claim ${split}%` : 'Agree the split first', why: s.reasons?.[0]?.text ?? 'The engine found your work on this opp', confidence: split === null ? 'unsure' : s.preTicked ? 'sure' : 'likely' },
+    choices: [],
+    batchKey: batchKeyOf('dc_suggestion', s.accountId ?? s.accountName, s.groupSize > 1 ? `group:${s.groupKey}` : null, s.oppId),
+    batchWhy: null,
+    estimateSec: ESTIMATE_SEC.dc_suggestion,
+    reviewTier: 1,
+    reviewScope: 'org62',
   });
 }
 

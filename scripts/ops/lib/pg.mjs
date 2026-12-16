@@ -6,7 +6,7 @@
 //   <state>/pg/engine/<version>-<arch>/   a copy of the package's native/ folder (APFS clone; identical ICU dylibs
 //                                         become symlinks), so `npm ci` or pruning an old release never pulls the
 //                                         binaries out from under a running server
-//   <state>/pg/data/                      initdb --locale=C --encoding=UTF8; peer auth on the socket only
+//   <state>/pg/data/                      initdb --locale=en_US.UTF-8 --encoding=UTF8; peer auth on the socket only
 //   <state>/pg/run/.s.PGSQL.5432          the only way in: listen_addresses = '' (no TCP port, nothing on the network)
 //   <state>/pg/cluster.lock               one init / start / stop / move at a time (pid inside)
 //
@@ -420,7 +420,8 @@ export function clusterPaths(env = /** @type {Record<string, string | undefined>
 
 /**
  * initdb once (a data folder with PG_VERSION is kept as it is), then the config files. Socket-only peer auth for
- * this Mac user, --locale=C (sorting never depends on the Mac's language), UTF8.
+ * this Mac user, UTF8, and --locale=en_US.UTF-8: the Mac user's own language never leaks in, and full-text search tokenizes
+ * non-ASCII text (curly quotes, accents) exactly as the Homebrew cluster it replaces did. C would not (it keeps “naïve” whole).
  */
 /** @param {{ env?: Record<string, string | undefined>, bin?: string, user?: string, run?: typeof runTool }} [o] */
 export function initCluster({ env = /** @type {Record<string, string | undefined>} */ (process.env), bin, user = osUser(), run = runTool } = {}) {
@@ -438,7 +439,7 @@ export function initCluster({ env = /** @type {Record<string, string | undefined
   }
   if (existsSync(p.data) && readdirSync(p.data).length) return { ok: false, state: 'data_dir_not_empty', message: `${p.data} holds files but no database: move it aside, then run this again` };
   if (!bin || !existsSync(join(bin, 'initdb'))) return { ok: false, state: 'engine_missing', message: 'the bundled initdb is missing' };
-  const r = run(join(bin, 'initdb'), ['-D', p.data, '-U', user, '--locale=C', '--encoding=UTF8', '--auth-local=peer', '--auth-host=reject', '--no-instructions'], { timeoutMs: 180_000 });
+  const r = run(join(bin, 'initdb'), ['-D', p.data, '-U', user, '--locale=en_US.UTF-8', '--encoding=UTF8', '--auth-local=peer', '--auth-host=reject', '--no-instructions'], { timeoutMs: 180_000 });
   if (r.code !== 0) return { ok: false, state: 'init_failed', message: `initdb failed: ${(r.stderr || r.stdout).split('\n').at(-1) ?? ''}` };
   chmodSync(p.data, 0o700);
   writeClusterConf(p.data, p.runDir);

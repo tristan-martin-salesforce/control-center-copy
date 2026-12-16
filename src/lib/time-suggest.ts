@@ -16,7 +16,7 @@
  * owner asked to verify these (2026-11-14). Color: the AI color, the app's guess (rules or model).
  */
 import type { Account, ActivityEntry, ActivitySuggestion, AgentRun, Asset, CalendarEvent, OppOption, Opportunity, Person } from '@/contract';
-import { RULE_CONFIDENCE, attendeeDomains, rowAttribution, type RowExtras } from '@/engines/attribution/row';
+import { RULE_CONFIDENCE, attendeeDomains, attendeeDomainsOf, rowAttribution, type RowExtras } from '@/engines/attribution/row';
 import { groundworkIndex, rowGroundwork } from '@/engines/attribution/target';
 import { hasTarget } from '@/lib/time-internal';
 
@@ -156,7 +156,9 @@ export function withSuggestions(entries: readonly ActivityEntry[], ctx: SuggestC
     const { one, list, learnedOn } = suggestionsFor(e, ctx);
     // D-103 (c): every row says why it logs where it does (src/engines/attribution/target.ts)
     const groundwork = rowGroundwork(e, ix, { suggestedOppId: one?.kind === 'opp' ? one.oppId : null, learnedOn });
-    const out = one || e.suggestion || list.length ? { ...e, suggestion: one, suggestions: list } : e;
+    const out0 = one || e.suggestion || list.length ? { ...e, suggestion: one, suggestions: list } : e;
+    const domains = attendeeDomainsOf(e, ctx);
+    const out = domains.length ? { ...out0, attendeeDomains: domains } : out0;
     return groundwork ? { ...out, groundwork } : out;
   });
 }

@@ -14,6 +14,10 @@ import { MockDataSource } from '@/server/datasource/mock';
 import { applyDetections, freshStored } from '@/server/onboarding/core';
 import { LiveIdentityDetector, lookupFor, MOCK_IDENTITIES, parseOrg62User, parseSlackSelf, toolText } from '@/server/onboarding/identity';
 
+// D-107: this file exercises the `Org62-Sobject-Read` fallback transport; the default (the claude.ai connector) is
+// covered by tests/llm/org62-claudeai.test.ts.
+process.env.CC_ORG62_TRANSPORT = 'mcp';
+
 const NOW = new Date('2026-11-06T15:00:00.000Z');
 const EMAIL = 'ada.placeholder@example.com';
 

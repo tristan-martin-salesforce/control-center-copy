@@ -16,6 +16,7 @@
 import type { Account, ActivityEntry, ActivitySuggestion, AgentRun, Asset, CalendarEvent, OppOption, Opportunity, Person } from '@/contract';
 import { buildOppOptions, evidenceTies } from '@/lib/opp-options';
 import { attribute, type AttributeExtra } from './score';
+import { externalDomainsOf } from './rules';
 import { domainOfEmail } from './text';
 import type { Attribution, Candidate, CoveredAeRef, EngagementSummary, LearnedRule, Signal, World, WorldOpp } from './types';
 
@@ -40,6 +41,8 @@ export interface RowExtras {
   channels?: Record<string, { id: string; accountId?: string | null; oppId?: string | null }>;
   /** Calendar event id → its recurring series id. */
   seriesOf?: Record<string, string>;
+  /** Calendar event id -> its external attendee domains (calendar_events.external_domains): the signal's domains when the row carries no attendee emails. */
+  eventDomains?: Record<string, string[]>;
   engagement?: Record<string, EngagementSummary>;
   coveredAes?: CoveredAeRef[];
   internalDomains?: string[];
@@ -222,6 +225,30 @@ export function worldOfContract(ctx: Pick<RowContext, 'opps' | 'accounts' | 'peo
   };
 }
 
+/**
+ * The external attendee domains of a row's meeting (D-104 Phase 2: a review batch key and a learned rule key on them):
+ * the engine's own note on the row, the attendees' emails, and the meeting's `external_domains` where the db has them.
+ * Internal, partner and ignored domains are left out. Sorted; empty for a row with no meeting.
+ */
+export function attendeeDomainsOf(e: ActivityEntry, ctx: Pick<RowContext, 'events' | 'people' | 'attribution'>): string[] {
+  const x = ctx.attribution ?? {};
+  const people = new Map(ctx.people.map((p) => [p.id, p] as const));
+  const emails: string[] = [];
+  const domains = new Set<string>(attendeeDomains(e));
+  for (const s of e.sources) {
+    if (s.kind !== 'calendar' || !s.externalId) continue;
+    for (const ev of ctx.events) {
+      if (ev.id !== s.externalId && ev.source.externalId !== s.externalId) continue;
+      for (const d of x.eventDomains?.[ev.id] ?? []) domains.add(d);
+      for (const a of ev.attendees) {
+        const em = people.get(a.id)?.email;
+        if (em) emails.push(em.toLowerCase());
+      }
+    }
+  }
+  return externalDomainsOf({ domains: [...domains], emails }, { internalDomains: x.internalDomains ?? [] });
+}
+
 /** A Time row as a signal: its description, its meeting's attendees and series, its channel, its evidence's ties. */
 export function rowSignal(e: ActivityEntry, ctx: RowContext): Signal {
   const x = ctx.attribution ?? {};
@@ -229,6 +256,7 @@ export function rowSignal(e: ActivityEntry, ctx: RowContext): Signal {
   const emails = new Set<string>();
   const personIds = new Set<string>();
   let seriesId: string | null = null;
+  const evDomains = new Set<string>();
   let at: string | null = e.start;
   const people = new Map(ctx.people.map((p) => [p.id, p] as const));
   for (const s of e.sources) {
@@ -236,6 +264,7 @@ export function rowSignal(e: ActivityEntry, ctx: RowContext): Signal {
     for (const ev of ctx.events) {
       if (ev.id !== s.externalId && ev.source.externalId !== s.externalId) continue;
       seriesId = seriesId ?? x.seriesOf?.[ev.id] ?? null;
+      for (const d of x.eventDomains?.[ev.id] ?? []) evDomains.add(d.toLowerCase());
       at = ev.start ?? at;
       for (const a of ev.attendees) {
         personIds.add(a.id);
@@ -252,6 +281,7 @@ export function rowSignal(e: ActivityEntry, ctx: RowContext): Signal {
     const d = domainOfEmail(em);
     if (d && !domains.includes(d)) domains.push(d);
   }
+  for (const d of evDomains) if (!domains.includes(d)) domains.push(d);
   return {
     kind: e.sources.some((s) => s.kind === 'calendar') ? 'calendar' : e.sources.some((s) => s.kind === 'slack') ? 'slack' : e.sources.some((s) => s.kind === 'claude') ? 'claude' : e.sources.some((s) => s.kind === 'drive') ? 'drive' : 'manual',
     text: e.description,

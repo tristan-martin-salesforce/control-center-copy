@@ -13,7 +13,9 @@ import { weightsOf } from '@/engines/attribution/weights';
 import type { OppTotals } from '@/engines/attribution/engagement';
 import type { Signal, World } from '@/engines/attribution/types';
 
+import { extractMentions, looksLikeName } from './extract';
 import { dedupeKeyOf, problemKey, sameUseCase } from './similar';
+import { productVocabulary, type ProductTerm } from './vocab';
 import type { UcCandidateRow, UcEvidence, UcExisting, UcMatchKind, UcMention, UcSource } from './types';
 
 /** The most evidence links a candidate keeps (newest last). */
@@ -126,6 +128,45 @@ export interface UcPlan {
   counts: { mentions: number; created: number; attached: number; matchedExisting: number; unattributed: number };
 }
 
+/** Does this suggested candidate still read as a use case under today's rules? (Re-reads its own sentence.) */
+export function stillAUseCase(c: Pick<UcCandidateRow, 'title' | 'problem' | 'basis'>, vocab?: readonly ProductTerm[]): boolean {
+  if (looksLikeName(c.title, vocab ?? productVocabulary())) return false;
+  if (c.basis === 'ai') return true; // a model-confirmed one has no cue to re-read
+  const src: UcSource = { kind: 'manual', key: 'tidy', sourceItemIds: [], title: '', text: c.problem, at: '', url: null, externalEmails: [], externalDomains: [], customer: true };
+  // today's rules must still name it the same: a title they would not write now goes (its source is read again with them)
+  return extractMentions(src, vocab ? { vocab } : {}).some((m) => sameUseCase(m.title, c.title).same);
+}
+
+export interface TidyResult {
+  /** Candidates to put away, with why ('not_use_case': no longer reads as one; 'duplicate': another candidate has it). */
+  reject: Array<{ id: string; reason: 'not_use_case' | 'duplicate' }>;
+}
+
+/**
+ * The tidy pass over what is waiting: a suggested candidate (never one the user touched) that no longer reads as a use
+ * case, or that another one already covers (the same source and the same use case; the one with the most evidence, then
+ * the older, stays). Pure.
+ */
+export function tidyCandidates(rows: readonly UcCandidateRow[], vocab?: readonly ProductTerm[]): TidyResult {
+  const reject: TidyResult['reject'] = [];
+  const waiting = rows.filter((r) => r.status === 'suggested');
+  const gone = new Set<string>();
+  for (const r of waiting) {
+    if (!stillAUseCase(r, vocab)) {
+      reject.push({ id: r.id, reason: 'not_use_case' });
+      gone.add(r.id);
+    }
+  }
+  const keep = waiting.filter((r) => !gone.has(r.id)).sort((a, b) => b.evidence.length - a.evidence.length || a.createdAt.localeCompare(b.createdAt));
+  const kept: UcCandidateRow[] = [];
+  for (const r of keep) {
+    const twin = kept.find((k) => sameUseCase(r.title, k.title).same && (k.sourceKey === r.sourceKey || k.evidence.some((e) => r.sourceKey === e.sourceKey || r.evidence.some((x) => x.sourceKey === e.sourceKey))));
+    if (twin) reject.push({ id: r.id, reason: 'duplicate' });
+    else kept.push(r);
+  }
+  return { reject };
+}
+
 /** A new candidate row. */
 export function newCandidate(i: { id: string; now: string; src: UcSource; m: UcMention; at: UcAttribution; sig: Signal; basis: 'rules' | 'ai'; status?: UcCandidateRow['status']; match?: UcExisting | null }): UcCandidateRow {
   const product = i.m.products[0] ?? (i.m.track === 'agentforce' ? 'Agentforce' : i.m.track === 'd360' ? 'Data 360' : null);
@@ -185,6 +226,9 @@ export function planCandidates(i: UcPlanInput): UcPlan {
   for (const src of i.sources) {
     for (const m of i.mentions.get(src.key) ?? []) {
       counts.mentions += 1;
+      // this source already made this use case into a candidate (attributed to whichever account it was then, even one
+      // since decided): never a second copy under another account when the attribution moved
+      if (pool().some((x) => (x.sourceKey === src.key || x.evidence.some((e) => e.sourceKey === src.key)) && sameUseCase(m.title, x.title).same)) continue;
       const sig = signalOf(src, m);
       const at = attributeMention(sig, i.world, i.totals4w);
       if (!at.oppId && !at.accountId) {

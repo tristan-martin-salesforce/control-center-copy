@@ -7,17 +7,21 @@
 import type {
   ActivityLog,
   DcSuggestionsPayload,
+  EventUpdatesPayload,
   GuidePayload,
   HealthPayload,
   ItemsPayload,
   LogCanvas,
+  MissedPayload,
   NeedDecision,
   NeedKind,
   NeedRow,
+  OppRundown,
   OutboxPayload,
   PersonaFeature,
   TriagePayload,
   UseCaseCandidatesPayload,
+  VdpAssetCandidate,
   VdpCoveragePayload,
 } from '@/contract';
 
@@ -43,7 +47,7 @@ export interface NeedsContext {
   activity?: Pick<ActivityLog, 'entries'>;
   dc?: DcSuggestionsPayload;
   health?: Pick<HealthPayload, 'spendAsks' | 'setup'>;
-  vdp?: Pick<VdpCoveragePayload, 'vdps' | 'notInVdp'>;
+  vdp?: Pick<VdpCoveragePayload, 'vdps' | 'notInVdp'> & Partial<Pick<VdpCoveragePayload, 'identities'>>;
   guide?: Pick<GuidePayload, 'items' | 'dismissed'>;
   /** Open work items (Work ▸ All open): reopened ones become reopen_review rows. */
   items?: Pick<ItemsPayload, 'items'>;
@@ -55,6 +59,20 @@ export interface NeedsContext {
    * `activity`, no read of its own; undefined when either read failed.
    */
   canvases?: readonly Pick<LogCanvas, 'draftId' | 'state' | 'createdAt' | 'maybeCreated'>[];
+  /**
+   * Daily Review (D-104): the attribution rundown per activity row id, read only for a scoped review (GET /needs?scope=),
+   * for the rows that ask which opp. A missing entry: the row's own engine suggestions are all there is.
+   */
+  rundowns?: Readonly<Record<string, OppRundown>>;
+  /** Daily Review (D-104 Phase 2), read only for a scoped review: Org62 Event corrections waiting for an approve (GET /time/updates). */
+  eventUpdates?: Pick<EventUpdatesPayload, 'updates'>;
+  /** Daily Review (D-104 Phase 2), read only for a scoped review: the missed-opp findings (GET /deals/missed). */
+  missed?: Pick<MissedPayload, 'missed'>;
+  /**
+   * Daily Review (D-106), read only for a scoped review: asset candidates VDP has not been told about yet that the matcher
+   * is unsure of (they wait for your confirm). Only the ones of VDPs the coverage says have some to confirm are read.
+   */
+  vdpCandidates?: readonly VdpAssetCandidate[];
   /** Snooze decisions on queue rows (`rule: needs:<kind>`, `subjectId`: the row's source id). */
   decisions?: readonly NeedDecision[];
 }

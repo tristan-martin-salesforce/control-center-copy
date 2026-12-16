@@ -16,6 +16,7 @@ export type RouteKey =
   | 'home'
   | 'today'
   | 'triage'
+  | 'review'
   | 'outbox'
   | 'assistant'
   | 'work'
@@ -47,6 +48,7 @@ export const ROUTES: readonly RouteDef[] = [
   { key: 'home', pattern: '/', title: 'Home' },
   { key: 'today', pattern: '/today', title: 'Today' },
   { key: 'triage', pattern: '/triage', title: 'Triage' },
+  { key: 'review', pattern: '/review', title: 'Review' },
   { key: 'outbox', pattern: '/outbox', title: 'Outbox' },
   { key: 'assistant', pattern: '/assistant', title: 'Assistant' },
   { key: 'work', pattern: '/work', title: 'Work' },

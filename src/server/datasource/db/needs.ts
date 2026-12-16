@@ -12,11 +12,16 @@
  * route is a local, audited change (NeedDispatchRoute). A read or a provider that fails costs its rows only and logs
  * one `BUG.NEEDS_PROVIDER` line (ids and codes, never content: *tenet: Local data, privacy-safe logs*).
  */
-import { PersonaFeature, routes, type DecideNeedRowResult, type NeedDispatchRoute, type NeedKind, type NeedsPayload, type RouteInput, type RouteOutput } from '@/contract';
+import { PersonaFeature, routes, type DecideNeedRowResult, type VdpAssetCandidate, type NeedDispatchRoute, type NeedKind, type NeedRow, type NeedsPayload, type NeedsQuery, type OppRundown, type RouteInput, type RouteOutput } from '@/contract';
 import { loggingProfile } from '@/engines/activity/persona';
 import { utcOffsetMs } from '@/engines/activity/time';
-import { composeNeeds } from '@/engines/needs/compose';
+import { composeNeeds, emptyByKind } from '@/engines/needs/compose';
 import { planNeedDecision } from '@/engines/needs/decide';
+import { annotateBatches } from '@/engines/needs/review';
+import { reviewQueue, reviewTotals, withoutDuplicatedMissed, withoutDuplicatedVdpChanges } from '@/engines/needs/review-order';
+import { org62ReviewRows } from '@/engines/needs/providers/org62-review';
+import { vdpReviewRows } from '@/engines/needs/providers/vdp-review';
+import { reviewEntries, timeReviewRows } from '@/engines/needs/providers/time-review';
 import type { NeedsContext } from '@/engines/needs/types';
 import { logger } from '@/lib/log';
 import { featureActive, personaOf } from '@/personas';
@@ -109,33 +114,125 @@ export async function gatherNeeds(ds: DataSource, now: Date): Promise<{ ctx: Nee
   return { ctx, failed };
 }
 
-/** GET /needs. */
-export async function listNeedsVia(ds: DataSource, now: Date): Promise<NeedsPayload> {
+/** How many review rows get a rundown read (the newest first); the rest keep the row's own engine suggestions. */
+const RUNDOWN_ROWS = 40;
+const RUNDOWN_PARALLEL = 4;
+
+/** The rundown of each row that asks which opp (read-only; one failing read costs that row its extra alternates). */
+async function rundownsFor(ds: DataSource, ctx: NeedsContext): Promise<Record<string, OppRundown>> {
+  const ids = reviewEntries(ctx).filter((e) => !e.oppId && !e.internal).slice(0, RUNDOWN_ROWS).map((e) => e.id);
+  const out: Record<string, OppRundown> = {};
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < ids.length; i = next++) {
+      try {
+        out[ids[i]!] = await ds.getOppRundown({ query: { entryId: ids[i]! } } as RouteInput<'getOppRundown'>);
+      } catch (e) {
+        log.warn({ code: 'BUG.NEEDS_PROVIDER', read: 'rundown', err: errName(e) }, 'needs: a rundown read failed; the row keeps its own suggestions');
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(RUNDOWN_PARALLEL, ids.length) }, worker));
+  return out;
+}
+
+/** How many VDPs get a detail read for the asset candidates they are unsure of, and how many run together. */
+const CANDIDATE_VDPS = 12;
+const CANDIDATE_PARALLEL = 3;
+
+/** The asset candidates the matcher is unsure of, for the VDPs that list some to confirm (read-only; one failing read costs that VDP its rows). */
+async function vdpCandidatesFor(ds: DataSource, ctx: NeedsContext): Promise<VdpAssetCandidate[]> {
+  const keys = (ctx.vdp?.vdps ?? []).filter((v) => v.scope === 'current' && v.steps.some((s) => s.kind === 'assets' && s.candidateIds.length)).map((v) => v.vdpSlug).slice(0, CANDIDATE_VDPS);
+  const out: VdpAssetCandidate[] = [];
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < keys.length; i = next++) {
+      try {
+        out.push(...(await ds.getVdpDetail({ query: { key: keys[i]! } } as RouteInput<'getVdpDetail'>)).candidates.filter((c) => c.status === 'unsure'));
+      } catch (e) {
+        log.warn({ code: 'BUG.NEEDS_PROVIDER', read: 'vdpCandidates', err: errName(e) }, 'needs: a VDP detail read failed; its asset questions are left out');
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CANDIDATE_PARALLEL, keys.length) }, worker));
+  return out;
+}
+
+/** The Daily Review's questions that only a review raises: D-104 one per activity row, the Org62 lane's three kinds, and D-106 the VDP lane's item rows. */
+async function reviewRowsOf(ds: DataSource, ctx: NeedsContext): Promise<{ rows: NeedRow[]; covered: Set<string> }> {
+  const rows: NeedRow[] = [];
+  const covered = new Set<string>();
+  if (ctx.features.has('activityLogging') && ctx.activity) rows.push(...timeReviewRows({ ...ctx, rundowns: await rundownsFor(ds, ctx) }));
+  // Phase 2: the Org62 lane. Each read may fail alone (it costs its kind its rows, never the review)
+  const safe = async <T>(read: string, on: boolean, run: () => Promise<T>): Promise<T | undefined> => {
+    if (!on) return undefined;
+    try {
+      return await run();
+    } catch (e) {
+      log.warn({ code: 'BUG.NEEDS_PROVIDER', read, err: errName(e) }, 'needs: a review read failed; its rows are left out');
+      return undefined;
+    }
+  };
+  const [eventUpdates, missed] = await Promise.all([
+    safe('eventUpdates', ctx.features.has('activityLogging'), () => ds.getEventUpdates({} as RouteInput<'getEventUpdates'>)),
+    safe('missed', ctx.features.has('dealContributions'), () => ds.getMissed({} as RouteInput<'getMissed'>)),
+  ]);
+  rows.push(...org62ReviewRows({ ...ctx, eventUpdates, missed }));
+  // Phase 3: the VDP lane. Accepting a row stages an Outbox item or saves a mapping; it never pushes
+  if (ctx.features.has('vdp') && ctx.vdp) {
+    const v = vdpReviewRows({ ...ctx, vdpCandidates: await vdpCandidatesFor(ds, ctx) });
+    rows.push(...v.rows);
+    for (const id of v.covered) covered.add(id);
+  }
+  return { rows, covered };
+}
+
+/**
+ * GET /needs. With `scope` (D-104) the queue is the Daily Review: the standing rows plus one question per activity row
+ * that cannot log without an answer (they replace the one aggregate time row), ranked (src/engines/needs/review-order)
+ * with the seconds it takes. Without it, the queue is exactly what it was.
+ */
+export async function listNeedsVia(ds: DataSource, now: Date, query?: NeedsQuery): Promise<NeedsPayload> {
   const { ctx, failed } = await gatherNeeds(ds, now);
   const out = composeNeeds(ctx, undefined, {
     onError: (kind, e) => log.warn({ code: 'BUG.NEEDS_PROVIDER', kind, err: errName(e) }, 'needs: a provider threw; its rows are left out'),
   });
   const partial = [...new Set([...out.partial, ...failed])];
-  return { ...out, partial };
+  const scope = query?.scope;
+  if (!scope) return { ...out, partial };
+  const { rows: extra, covered } = await reviewRowsOf(ds, ctx);
+  // the time questions replace the one aggregate time row; a VDP with item questions loses its one-line company row
+  const base = extra.length ? withoutDuplicatedMissed(withoutDuplicatedVdpChanges(out.rows.filter((r) => r.id !== 'time_ready_to_log:activity'), covered), extra) : out.rows;
+  const rows = annotateBatches(reviewQueue([...base, ...extra], scope));
+  const byKind = emptyByKind();
+  for (const r of rows) byKind[r.kind] += 1;
+  return { ...out, rows, total: rows.length, byKind, partial, ...reviewTotals(rows) };
 }
+
+const REVIEW_ID = /^(time_ready_to_log:|dc_suggestion:missed:|vdp_change:(identity|value|wrong|ae|asset|newco):)/;
 
 type Dispatch = (input: unknown) => Promise<{ auditId?: string | null }>;
 
 /** POST /needs/:id/decide: the row's verb through the existing route it names. */
 export async function decideNeedRowVia(ds: DataSource, now: Date, input: RouteInput<'decideNeedRow'>): Promise<RouteOutput<'decideNeedRow'>> {
-  const q = await listNeedsVia(ds, now);
-  const row = q.rows.find((r) => r.id === input.params.id);
+  let row = (await listNeedsVia(ds, now)).rows.find((r) => r.id === input.params.id);
+  // a Daily Review question (one activity row, or the Org62 lane's) is not in the standing queue: rebuild the review and look there
+  if (!row && REVIEW_ID.test(input.params.id)) row = (await reviewRowsOf(ds, (await gatherNeeds(ds, now)).ctx)).rows.find((r) => r.id === input.params.id);
   if (!row) throw new AppError('not_found', `Nothing waits on you as ${input.params.id} (it was decided, or it left the queue)`, { id: input.params.id });
   const p = planNeedDecision(row, input.body);
   if (!p.ok) throw new AppError(p.code, p.message);
   const { route, verb, input: raw } = p.plan;
-  const def = routes[route] as { params?: { parse: (v: unknown) => unknown }; body?: { parse: (v: unknown) => unknown } };
-  const parsed: Record<string, unknown> = {};
-  if (def.params) parsed.params = def.params.parse(raw.params);
-  if (def.body) parsed.body = def.body.parse(raw.body);
-  const fn = (ds[route as NeedDispatchRoute] as unknown as Dispatch).bind(ds);
-  const res = await fn(parsed);
-  const auditId = res?.auditId ?? null;
-  const entity: DecideNeedRowResult = { row, verb: verb.id, route, undoable: verb.undoable && !!auditId };
+  const dispatch = async (r: NeedDispatchRoute, input: { params: Record<string, string>; body: Record<string, unknown> }) => {
+    const def = routes[r] as { params?: { parse: (v: unknown) => unknown }; body?: { parse: (v: unknown) => unknown } };
+    const parsed: Record<string, unknown> = {};
+    if (def.params) parsed.params = def.params.parse(input.params);
+    if (def.body) parsed.body = def.body.parse(input.body);
+    return ((ds[r] as unknown as Dispatch).bind(ds))(parsed);
+  };
+  // a grouped card (one VDP's missing values) stages one Outbox item per item, in order
+  const res = await dispatch(route, raw);
+  let auditId = res?.auditId ?? null;
+  for (const c of p.plan.then) auditId = (await dispatch(c.route, c.input))?.auditId ?? auditId;
+  const entity: DecideNeedRowResult = { row, verb: verb.id, route, undoable: verb.undoable && !!auditId && !p.plan.then.length };
   return { entity, auditId };
 }

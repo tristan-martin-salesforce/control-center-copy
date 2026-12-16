@@ -11,7 +11,7 @@
  * this order: Opportunities, People, Use cases (a Generate under its use case's inputs), Assets, Header. Selection
  * and the push order live elsewhere (src/components/time/vdp-tree-derive.ts, src/server/vdp/push.ts); this only shapes.
  */
-import { vdpItemRef, type VdpAssetItem, type VdpCompanyIdentity, type VdpCoverageRow, type VdpNotInVdpRow, type VdpSection, type VdpStep, type VdpTreeCompany, type VdpTreeItem, type VdpTreeLeaf, type VdpTreeSection, type VdpTreeVdp } from '@/contract';
+import { vdpItemRef, type VdpAssetItem, type VdpCompanyIdentity, type VdpCoverageRow, type VdpNotInVdpRow, type VdpSection, type VdpStep, type VdpTreeCompany, type VdpTreeItem, type VdpTreeLeaf, type VdpTreePerson, type VdpTreeSection, type VdpTreeVdp } from '@/contract';
 
 import { companyKey } from './gaps';
 
@@ -33,6 +33,9 @@ export function pushRankOf(i: { op: string; section?: VdpSection | null }): numb
   return 8;
 }
 export const SECTION_TITLE: Record<VdpSection, string> = { opportunities: 'Opportunities', people: 'People', use_cases: 'Use cases', assets: 'Assets', header: 'Header' };
+
+/** D-106: who the VDP lists in a role (people with an email: set_vdp_owners names people by it). */
+const peopleOf = (xs: ReadonlyArray<{ name: string | null; email: string | null }> | undefined): VdpTreePerson[] => (xs ?? []).filter((p): p is { name: string | null; email: string } => !!p.email).map((p) => ({ name: p.name, email: p.email }));
 
 const fiscal = (y: number | null, q: number | null) => (y !== null && y !== undefined ? `FY${String(y).padStart(2, '0').slice(-2)}${q ? ` Q${q}` : ''}` : null);
 
@@ -105,6 +108,8 @@ export function buildVdpTree(cov: { vdps: readonly VdpCoverageRow[]; notInVdp: r
       opportunities: [],
       node: create ? leafOf(r.key, create) : null,
       sections: sectionsOf(r.key, rest, r.assetItems ?? []),
+      aes: [],
+      tas: [],
     } satisfies VdpTreeVdp);
   }
   for (const v of cov.vdps) {
@@ -112,7 +117,7 @@ export function buildVdpTree(cov: { vdps: readonly VdpCoverageRow[]; notInVdp: r
     const sections = sectionsOf(v.vdpSlug, v.steps, v.assetItems ?? []);
     if (!live(sections)) continue;
     const c = companyFor(v.accountId, v.companyName);
-    c.vdps.push({ key: v.vdpSlug, label: fiscal(v.fiscalYear, v.fiscalQuarter) ?? 'No fiscal period', exists: true, url: v.url, status: v.status, opportunities: v.opportunityNames, node: null, sections });
+    c.vdps.push({ key: v.vdpSlug, label: fiscal(v.fiscalYear, v.fiscalQuarter) ?? 'No fiscal period', exists: true, url: v.url, status: v.status, opportunities: v.opportunityNames, node: null, sections, aes: peopleOf(v.summary?.people.aes), tas: peopleOf(v.summary?.people.tas) });
   }
   const rank = (c: VdpTreeCompany) => (!c.exists ? 0 : c.vdps.some((v) => !v.exists) ? 1 : 2);
   return [...companies.values()].filter((c) => c.node || c.vdps.length).sort((a, b) => rank(a) - rank(b) || a.companyName.localeCompare(b.companyName));

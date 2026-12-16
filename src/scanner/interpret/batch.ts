@@ -16,8 +16,12 @@ export interface BatchBudget {
   outputTokens: number;
 }
 
-/** About what one verdict object costs to write (title, cite and why included). */
-export const OUTPUT_TOKENS_PER_VERDICT = 90;
+/**
+ * What one verdict object costs to write (title, cite and why included), measured on live scans: 150 to 360 tokens,
+ * about 220 on average. The first value here, 90, was a guess: with it a one-item call was capped at 150 tokens and
+ * most calls on Gmail, notes and Slack failed with "response exceeded the 150 output token maximum" (and were retried).
+ */
+export const OUTPUT_TOKENS_PER_VERDICT = 220;
 /** The reply's fixed part (`{"verdicts":[…]}` and slack). */
 export const OUTPUT_OVERHEAD_TOKENS = 60;
 
@@ -27,8 +31,14 @@ export const BACKFILL_BUDGET: BatchBudget = { inputTokens: 16_000, outputTokens:
 
 export const itemTokens = (x: InterpretItem, wide = false) => estimateTokens(renderItem(x, { wide }).length + 2);
 
-/** The max_tokens a call over `n` items asks for. */
+/** The reply a call over `n` items is expected to write (what batches are packed to). */
 export const replyTokensFor = (n: number) => OUTPUT_OVERHEAD_TOKENS + n * OUTPUT_TOKENS_PER_VERDICT;
+
+/** Headroom over the expected reply: the cap only stops a runaway, it is billed only for tokens written. */
+export const REPLY_CAP_FACTOR = 2;
+export const REPLY_CAP_FLOOR = 1_024;
+/** The max_tokens a call over `n` items asks for: a cut-off reply fails the whole call, so the cap is generous. */
+export const replyCapFor = (n: number) => Math.max(REPLY_CAP_FLOOR, Math.ceil(replyTokensFor(n) * REPLY_CAP_FACTOR));
 
 export function packBatches(items: InterpretItem[], budget: BatchBudget, o: { wide?: boolean } = {}): InterpretItem[][] {
   const maxPerBatch = Math.max(1, Math.floor((budget.outputTokens - OUTPUT_OVERHEAD_TOKENS) / OUTPUT_TOKENS_PER_VERDICT));

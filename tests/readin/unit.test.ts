@@ -11,7 +11,8 @@ import { describe, expect, it } from 'vitest';
 import type { ReadIn, ReadInEntity } from '../../src/contract';
 import { GOOGLE_READ_TOOLS } from '../../src/connectors/google/client';
 import { loadSkill } from '../../src/engines/nba/prompt/skills';
-import { READIN_ORG62_TOOLS, READIN_SLACK_TOOLS } from '../../src/jobs/handlers/readin';
+import { defaultExternal as readInExternal, READIN_ORG62_TOOLS, READIN_SLACK_TOOLS } from '../../src/jobs/handlers/readin';
+import { defaultExternal as researchExternal } from '../../src/server/chat/research';
 import { assertReadOnly, ORG62_SCAN_TOOLS, SLACK_SCAN_TOOLS } from '../../src/llm/mcp-config';
 import { SdkResearchAgent } from '../../src/llm/readin/agent';
 import { parseSlackPermalink } from '../../src/llm/readin/context';
@@ -228,3 +229,21 @@ describe('skills and prompt', () => {
 });
 
 export type { ReadIn };
+
+describe('Org62 for the read-in and chat-research agents (D-108)', () => {
+  it('load the in-process Org62-Sobject-Read (soqlQuery over the claude.ai connector); CC_ORG62_TRANSPORT=mcp needs the hosted server declared', () => {
+    for (const ext of [readInExternal(), researchExternal()]) {
+      expect((ext.servers['Org62-Sobject-Read'] as { type?: string }).type).toBe('sdk');
+      expect(ext.tools).toContain('mcp__Org62-Sobject-Read__soqlQuery');
+      expect(ext.unavailable).not.toContain('Org62');
+    }
+    process.env.CC_ORG62_TRANSPORT = 'mcp';
+    process.env.CC_CLAUDE_JSON = '/nonexistent/claude.json';
+    try {
+      for (const ext of [readInExternal(), researchExternal()]) expect(ext.unavailable).toContain('Org62');
+    } finally {
+      delete process.env.CC_ORG62_TRANSPORT;
+      delete process.env.CC_CLAUDE_JSON;
+    }
+  });
+});

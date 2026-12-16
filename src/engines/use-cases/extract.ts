@@ -49,7 +49,13 @@ export function sentencesOf(text: string): string[] {
 const NOT_A_USE_CASE = new Set([
   'know', 'understand', 'see', 'discuss', 'talk', 'meet', 'schedule', 'confirm', 'review', 'check', 'sign', 'hear', 'learn', 'follow', 'share', 'send', 'join', 'chat', 'connect',
   'catch', 'align', 'ask', 'set', 'move', 'keep', 'make', 'finalize', 'close', 'pay', 'get', 'go', 'come', 'be', 'have', 'wait', 'think', 'loop', 'sync', 'clarify', 'revisit', 'visit',
+  // moving away from something is a risk to watch, not a use case to add ("plans to shift away from Data 360 for Member 360")
+  'shift', 'switch', 'stop', 'drop', 'abandon', 'cancel', 'pause', 'delay', 'postpone', 'reduce', 'cut', 'downsize', 'walk', 'pull', 'leave', 'churn', 'back',
+  // what we will do for them is our task, not their use case ("plans to provide a prescriptive framework")
+  'provide', 'involve', 'include', 'offer', 'prepare', 'draft', 'present', 'recommend', 'propose', 'document', 'host', 'run', 'conduct', 'facilitate', 'lead', 'support', 'walk', 'deliver', 'write', 'create',
 ]);
+/** An object that opens with a question word is a question or a topic ("how claims are being handled today"), not a use case. */
+const QUESTION_OBJECT = /^(?:how|what|why|when|where|whether|who|which|if)\b/i;
 
 /** Words that say the object is a capability (sure with a strong cue even when no product is named). */
 const CAPABILITY = /\b(agents?|assistants?|bots?|status|triage|lookup|profiles?|routing|summar(y|ies|ization)|personali[sz]ation|maintenance|fraud|claims?|orders?|cases?|segmentation|recommendations?|scoring|forecast(ing)?|insights?|deflection|self[- ]service|knowledge|onboarding|activation|identity|360|foundation|intake|dispatch|renewals?|faq|portal)\b/i;
@@ -60,7 +66,7 @@ const DEMO_OF = /^(?:demo|demonstration|proof of concept|poc|pilot|prototype|wal
 /** Verbs that open an object but do not name it ("prove claim status first" → "claim status"). */
 const SOFT_VERB = /^(?:prove|build|show|see|demo|try|start with|stand up|roll out|launch|use|deliver|deploy|pilot|implement|create|have|get|do)\s+/i;
 /** Where the object ends. */
-const OBJECT_END = /\s+(?:before|after|by|so that|so|because|which|that|while|when|until|if|but|then|next|this|by end|within|in the demo|in production|first)\b|[,;:().]|\s+and\s+(?:a|an|the|then|also)\b/i;
+const OBJECT_END = /\s+(?:before|after|by|so that|so|because|which|that|while|when|until|if|but|then|next|this|by end|within|in the demo|in production|first)\b|[,;:().]|\s+and\s+(?:a|an|the|then|also)\b|\s+@\s|\s+[⋅·•]\s|\s+(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b|\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}\b|\s+\d{1,2}(?::\d{2})?\s?(?:am|pm)\b/i;
 
 interface Cue {
   re: RegExp;
@@ -74,6 +80,8 @@ interface Cue {
 
 const CUES: readonly Cue[] = [
   { name: 'looking to replace', re: /\b(?:looking|want(?:s|ed)?|plan(?:s|ning)?|need(?:s|ed)?)\s+to\s+(replace|retire|consolidate|unify|automate|modernize|migrate)\s+(.+)/i, strong: true, obj: 2, verb: 1 },
+  // "Agent Memory Demo for Chait": the thing is before the demo; whoever it is for (a name) is the audience, not the use case
+  { name: 'demo for someone', re: /\b([A-Za-z][A-Za-z0-9 &/-]{2,50}?)\s+(?:[Dd]emo|[Dd]emonstration|POC|[Pp]oc|[Pp]ilot|[Ww]orkshop|[Ww]alkthrough)\s+for\s+[A-Z][a-z]+/, strong: true, obj: 1 },
   { name: 'wants a demo of', re: /\b(?:want(?:s|ed)?|asked for|asks for|requested|need(?:s|ed)?|would like)\s+(?:an?\s+|the\s+)?(?:working\s+|live\s+|quick\s+)?(?:demo|demonstration|proof of concept|poc|pilot|prototype)\s+(?:of|for|on)\s+(.+)/i, strong: true, obj: 1 },
   { name: 'demo of', re: /\b(?:demo|demonstration|proof of concept|poc|pilot)\s+(?:scope\s+)?(?:of|for)\s+(?:the\s+)?(.+)/i, strong: true, obj: 1 },
   { name: 'agreed to prove', re: /\bagreed to\s+(?:prove|build|pilot|start with|focus on|prioriti[sz]e)\s+(.+)/i, strong: true, obj: 1 },
@@ -93,6 +101,15 @@ export function objectPhrase(raw: string): string {
   s = s.replace(LEAD, '').replace(/\s+(?:support|capabilit(?:y|ies)|use case)$/i, (m) => (/support/i.test(m) ? m : ''));
   return s.trim().split(' ').slice(0, 10).join(' ').replace(/[\s.,;:'"’”)]+$/, '');
 }
+
+/** A single capitalized word that is no product or capability is a person ("Chait"), never the name of a use case. */
+export function looksLikeName(obj: string, vocab: readonly ProductTerm[]): boolean {
+  const w = obj.trim().split(/\s+/);
+  return w.length === 1 && /^[A-Z][a-z]{2,}$/.test(w[0]!) && !CAPABILITY.test(obj) && productsIn(obj, vocab).length === 0;
+}
+
+/** A calendar notification (mail about an invitation or a reply to one): the meeting itself is its own source. */
+export const INVITE_SUBJECT = /^(?:(?:re|fwd?):\s*)*(?:updated invitation|invitation|accepted|declined|tentatively accepted|canceled|cancelled)\b/i;
 
 const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 
@@ -131,6 +148,7 @@ export interface ExtractOptions {
 /** The use-case shaped statements of one source. */
 export function extractMentions(src: UcSource, o: ExtractOptions = {}): UcMention[] {
   if (!hasCustomer(src)) return [];
+  if (src.kind === 'mail_thread' && INVITE_SUBJECT.test(src.title.trim())) return [];
   const vocab = o.vocab ?? productVocabulary();
   const text = readableText(src);
   const sentences = sentencesOf(src.kind === 'meeting' ? `${src.title}.\n${text}` : text);
@@ -147,6 +165,7 @@ export function extractMentions(src: UcSource, o: ExtractOptions = {}): UcMentio
       const obj = objectPhrase(c.name === 'want to' && verb && !SOFT_VERB.test(`${verb} `) ? `${verb} ${raw}` : raw);
       const words = obj.split(' ').filter(Boolean);
       if (words.length < 1 || words.length > 10 || obj.length < 4) continue;
+      if (looksLikeName(obj, vocab) || QUESTION_OBJECT.test(obj)) continue;
       const products = productsIn(`${s} ${obj}`, vocab);
       const named = products.length > 0 || CAPABILITY.test(obj);
       const title = titleOf(obj, c.name === 'looking to replace' ? verb : undefined);

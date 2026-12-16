@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { ActivityEntry, CalendarEvent } from '@/contract';
+import { planCorrection } from '@/engines/attribution/correction';
 import { applyRuleChanges, planLearning, ruleKeysOf } from '@/engines/attribution/rules';
 import { attribute } from '@/engines/attribution/score';
 import { combine } from '@/engines/attribution/weights';
@@ -170,5 +172,85 @@ describe('learning (a correction changes the next guess)', () => {
   it('the keys a signal carries: series, channel, repo, external domains and contacts, distinctive words', () => {
     const keys = ruleKeysOf({ kind: 'calendar', text: 'Saltmere blueprint review', seriesId: 's1', domains: ['saltmere-health.example', 'example.com'], emails: ['mari.q@saltmere-health.example', 'me@example.com'] }, world());
     expect(keys.map((k) => `${k.kind}:${k.pattern}`)).toEqual(['series:s1', 'domain:saltmere-health.example', 'person:mari.q@saltmere-health.example', 'keyword:saltmere', 'keyword:blueprint']);
+  });
+});
+
+describe('one answer teaches the broadest rule (D-104 Phase 2): series, else account + attendee domain, a title word last', () => {
+  const now = '2026-11-18T16:00:00.000Z';
+  let n = 0;
+  const id = () => `rule-${++n}`;
+  const claims = opp('Saltmere Health Plan - Claims Intake');
+
+  it('a meeting with no series names its opp on the domain rule (account + domain); no keyword rule rides along', () => {
+    const sig: Signal = { kind: 'calendar', text: 'Quarterly business review', domains: ['saltmere-health.example'] };
+    const changes = planLearning({ signal: sig, chosen: { oppId: claims.id, accountId: claims.accountId }, outcome: 'edit', world: world() }, [], now, id);
+    expect(changes.map((c) => [c.effect, c.after.kind, c.after.oppId])).toEqual([['new', 'domain', claims.id]]);
+    const rules = applyRuleChanges([], changes);
+    const next = attribute({ kind: 'calendar', text: 'Another sync', domains: ['saltmere-health.example'] }, world(rules));
+    expect(next.top?.oppId).toBe(claims.id);
+    expect(next.top?.why.map((w) => w.code)).toContain('rule');
+  });
+
+  it('with a series the series rule names the opp and the domain rule stays at the account', () => {
+    const sig: Signal = { kind: 'calendar', text: 'Quarterly business review', seriesId: 'ser-qbr', domains: ['saltmere-health.example'] };
+    const changes = planLearning({ signal: sig, chosen: { oppId: claims.id, accountId: claims.accountId }, outcome: 'edit', world: world() }, [], now, id);
+    expect(changes.map((c) => [c.after.kind, c.after.oppId])).toEqual([['series', claims.id], ['domain', null]]);
+  });
+
+  it('a second opp of the account generalizes the domain rule back to the account (it never names one opp twice)', () => {
+    const sig: Signal = { kind: 'calendar', text: 'Quarterly business review', domains: ['saltmere-health.example'] };
+    const other = opp(POC);
+    let rules = applyRuleChanges([], planLearning({ signal: sig, chosen: { oppId: claims.id, accountId: claims.accountId }, outcome: 'edit', world: world() }, [], now, id));
+    rules = applyRuleChanges(rules, planLearning({ signal: sig, chosen: { oppId: other.id, accountId: other.accountId }, outcome: 'edit', world: world(rules) }, rules, now, id));
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({ kind: 'domain', oppId: null, accountId: claims.accountId });
+  });
+
+  it('only a signal with nothing to key on falls back to a title word', () => {
+    const sig: Signal = { kind: 'manual', text: 'Hooli onsite prep' };
+    const changes = planLearning({ signal: sig, chosen: { oppId: claims.id, accountId: claims.accountId }, outcome: 'edit', world: world() }, [], now, id);
+    expect(changes.map((c) => c.after.kind)).toEqual(['keyword']);
+  });
+});
+
+describe('"this also fixes N rows" (planCorrection)', () => {
+  const claims = opp('Saltmere Health Plan - Claims Intake');
+  const when = (d: string) => `2026-11-${d}T17:00:00.000Z`;
+  const ev = (id: string): CalendarEvent => CalendarEvent.parse({ id, title: 'Quarterly business review', start: when('10'), end: when('10'), attendance: 'attended', source: { kind: 'calendar', label: 'Calendar' } });
+  const row = (id: string, eventId: string, over: Record<string, unknown> = {}): ActivityEntry =>
+    ActivityEntry.parse({ id, version: 1, date: '2026-11-10', start: when('10'), end: when('10'), durationH: 1, taskType: 'Demo', oppId: null, meetingType: 'CF', description: 'Quarterly business review', status: 'proposed', updatedAt: when('10'), sources: [{ kind: 'calendar', label: 'Calendar · QBR', externalId: eventId }], ...over });
+  const run = (rows: ActivityEntry[], attribution: Record<string, unknown>, entryId: string) =>
+    planCorrection({
+      entry: rows.find((r) => r.id === entryId)!,
+      oppId: claims.id,
+      rows,
+      ctx: { opps: s.opps, accounts: s.accounts, events: rows.map((r) => ev(r.sources[0]!.externalId!)), people: s.people, assets: [], runs: [], workItems: [], activity: rows, today: '2026-11-18', attribution: { internalDomains: ['example.com'], accountDomains: aliasDomains, ...attribution } },
+      now: '2026-11-18T16:00:00.000Z',
+      internalOk: true,
+      newId: (k) => `preview:${k.kind}:${k.pattern}`,
+    });
+
+  it('the same recurring series: the other proposed rows of it would move too, a different series would not', () => {
+    const rows = [row('a', 'ev1'), row('b', 'ev2', { date: '2026-11-17' }), row('c', 'ev3')];
+    const plan = run(rows, { seriesOf: { ev1: 'ser1', ev2: 'ser1', ev3: 'ser2' } }, 'a');
+    expect(plan.also.map((x) => [x.id, x.why, x.hours])).toEqual([['b', 'same recurring series', 1]]);
+    expect(plan.changes.map((c) => c.after.kind)).toEqual(['series']);
+  });
+
+  it('no series: account + attendee domain moves the rows that share the domain', () => {
+    const rows = [row('a', 'ev1'), row('b', 'ev2'), row('c', 'ev3')];
+    const plan = run(rows, { eventDomains: { ev1: ['saltmere-health.example'], ev2: ['saltmere-health.example'], ev3: ['elsewhere.example'] } }, 'a');
+    expect(plan.also.map((x) => [x.id, x.why])).toEqual([['b', 'same attendee domain']]);
+  });
+
+  it('never moves a row you set, one already approved, one on a canvas, or one already on that opp', () => {
+    const rows = [row('a', 'ev1'), row('lock', 'ev2', { userLockedFields: ['oppId'] }), row('done', 'ev3', { status: 'approved' }), row('held', 'ev4', { canvasDraftId: 'd1' }), row('same', 'ev5', { oppId: claims.id, oppName: claims.name })];
+    const dom = Object.fromEntries(['ev1', 'ev2', 'ev3', 'ev4', 'ev5'].map((e) => [e, ['saltmere-health.example']]));
+    expect(run(rows, { eventDomains: dom }, 'a').also).toEqual([]);
+  });
+
+  it('nothing to learn from, nothing to move (an opp the app does not know)', () => {
+    const rows = [row('a', 'ev1')];
+    expect(planCorrection({ entry: rows[0]!, oppId: 'nope', rows, ctx: { opps: s.opps, accounts: s.accounts, events: [], people: [], assets: [], runs: [], workItems: [], activity: rows, today: '2026-11-18' }, now: '2026-11-18T00:00:00.000Z', internalOk: true, newId: () => 'x' })).toEqual({ changes: [], also: [] });
   });
 });

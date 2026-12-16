@@ -144,7 +144,11 @@ describe('error classification (brief 09 signatures)', () => {
   ])('%s → %s', (msg, cls) => expect(classifyError(msg).errorClass).toBe(cls));
 
   it('auth probes carry the re-auth command; the gateway case says devbar (only with a gateway: CONN-6)', () => {
+    // D-108: Org62 is read over claude.ai on the default transport, so its sign-in is the claude.ai one (CC_ORG62_TRANSPORT=mcp: the old login)
+    expect(probeFromError('org62', 'INVALID_SESSION_ID', 'now')).toMatchObject({ state: 'auth_required', reauth: { command: expect.stringContaining('claude auth login --claudeai') } });
+    process.env.CC_ORG62_TRANSPORT = 'mcp';
     expect(probeFromError('org62', 'INVALID_SESSION_ID', 'now')).toMatchObject({ state: 'auth_required', reauth: { command: 'claude mcp login Org62-Sobject-Read' } });
+    delete process.env.CC_ORG62_TRANSPORT;
     process.env.CC_LLM_GATEWAY = '1';
     expect(probeFromError('slack', 'Invalid API key', 'now').reauth?.command).toBe('devbar auth login');
     process.env.CC_LLM_GATEWAY = '0';

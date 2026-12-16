@@ -34,7 +34,7 @@ export const DATA_CHARS_PER_TOKEN = 2.5;
 /** What a model writes per turn in a traversal (tool calls and their JSON). */
 export const AGENTIC_OUT_PER_TURN = 200;
 /** What one verdict costs to write (src/scanner/interpret/batch.ts OUTPUT_TOKENS_PER_VERDICT keeps the reply budget). */
-export const VERDICT_OUT_TOKENS = 70;
+export const VERDICT_OUT_TOKENS = 220;
 
 const usd = (o: { uncached: number; read: number; write: number; out: number }, model = SCANNER_MODEL) =>
   estimateCallCostUsd(model, { input_tokens: o.uncached, output_tokens: o.out, cache_read_input_tokens: o.read, cache_creation_input_tokens: o.write });

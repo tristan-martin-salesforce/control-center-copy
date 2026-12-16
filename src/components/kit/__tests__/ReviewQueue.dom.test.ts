@@ -172,3 +172,82 @@ describe('ReviewQueue', () => {
     expect(q.card()).toBe('b');
   });
 });
+
+describe('ReviewQueue: picks, rows like it, and the Daily Review keys', () => {
+  const choiceCard = (it: Row, ctx: { pick: (id: string) => void }) => h('div', { 'data-card-title': '' }, it.title, h('button', { 'data-choice': 'c2', onClick: () => ctx.pick('c2') }, 'two'));
+  const choices = () => [{ id: 'c1' }, { id: 'c2' }];
+
+  it('1-3 take a choice through adapter.pick and count as decided (one batch)', async () => {
+    const pick = vi.fn();
+    const q = await mount(rows('a', 'b'), { adapter: adapter({ pick }), choicesOf: choices, renderCard: choiceCard as never });
+    expect(q.r.container.querySelector('[data-testid="review-pick-hint"]')).not.toBeNull();
+    await q.key('2');
+    expect(pick).toHaveBeenCalledWith({ id: 'a', title: 'Draft a' }, 'c2');
+    expect(q.card()).toBe('b');
+    expect(q.toast()).toContain('Approved 1');
+    await q.key('3'); // only two choices: nothing happens
+    expect(pick).toHaveBeenCalledTimes(1);
+    await act(async () => q.r.container.querySelector<HTMLElement>('[data-choice="c2"]')!.click());
+    expect(pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('a pick that fails puts the card back with its error', async () => {
+    const pick = vi.fn().mockRejectedValue(new Error('Org62 said no'));
+    const q = await mount(rows('a', 'b'), { adapter: adapter({ pick }), choicesOf: choices });
+    await q.key('1');
+    await waitFor(() => q.r.container.querySelector('[data-testid="review-error"]') !== null);
+    expect(q.card()).toBe('a');
+    expect(q.r.container.querySelector('[data-testid="review-error"]')!.textContent).toContain('Org62 said no');
+  });
+
+  it('"Apply to the N like it" lists the rows and why, applies once as one batch, and Undo reverts it', async () => {
+    const batchLike = vi.fn();
+    const undo = vi.fn();
+    const like = { of: (_it: Row, pending: Row[]) => pending.filter((r) => r.id !== 'c'), describe: (r: Row) => r.title, why: () => 'same account' };
+    const q = await mount(rows('a', 'b', 'c'), { adapter: adapter({ batchLike, undo }), like });
+    const open = q.r.container.querySelector<HTMLElement>('[data-testid="review-like-open"]')!;
+    expect(open.textContent).toContain('Apply to the 2 like it');
+    await act(async () => open.click());
+    const text = q.r.container.querySelector('[data-testid="review-like"]')!.textContent!;
+    expect(text).toContain('same account');
+    expect(text).toContain('Draft a');
+    expect(text).toContain('Draft b');
+    expect(batchLike).not.toHaveBeenCalled(); // nothing before the confirm
+    await act(async () => q.r.container.querySelector<HTMLElement>('[data-testid="review-like-go"]')!.click());
+    expect(batchLike).toHaveBeenCalledTimes(1);
+    expect((batchLike.mock.calls[0]![0] as Row[]).map((r) => r.id)).toEqual(['a', 'b']);
+    expect(q.card()).toBe('c');
+    expect(q.toast()).toContain('Approved 2');
+    await q.key('z');
+    expect(undo).toHaveBeenCalledWith({ verb: 'approve', items: [{ id: 'a', title: 'Draft a' }, { id: 'b', title: 'Draft b' }] });
+  });
+
+  it('no "like it" offer for a single row', async () => {
+    const like = { of: (it: Row) => [it], describe: (r: Row) => r.title, why: () => null };
+    const q = await mount(rows('a', 'b'), { adapter: adapter({ batchLike: vi.fn() }), like });
+    expect(q.r.container.querySelector('[data-testid="review-like"]')).toBeNull();
+  });
+
+  it('a row `a` cannot take has its Accept off; the label is the row\'s; o opens it', async () => {
+    const open = vi.fn();
+    const a = adapter({ open, can: (v: string, it: Row) => !(v === 'approve' && it.id === 'a'), labelFor: (v: string, it: Row) => (v === 'approve' ? `Log ${it.id}` : undefined) });
+    const q = await mount(rows('a', 'b'), { adapter: a as never });
+    const approve = () => q.r.container.querySelector<HTMLButtonElement>('footer [data-key="a"]')!;
+    expect(approve().disabled).toBe(true);
+    await q.key('a');
+    expect(a.approve).not.toHaveBeenCalled();
+    await q.key('o');
+    expect(open).toHaveBeenCalledWith({ id: 'a', title: 'Draft a' });
+    await q.key('j');
+    expect(approve().disabled).toBe(false);
+    expect(approve().textContent).toContain('Log b');
+  });
+
+  it('shows the second header fact and a custom end screen', async () => {
+    const q = await mount(rows('a'), { meta: (p: Row[]) => `~${p.length} min left`, renderDone: () => h('p', { 'data-testid': 'handoffs' }, 'Stage 1 row') });
+    expect(q.r.container.querySelector('[data-testid="review-meta"]')!.textContent).toBe('~1 min left');
+    await q.key('a');
+    expect(q.r.container.querySelector('[data-testid="handoffs"]')!.textContent).toBe('Stage 1 row');
+    expect(q.r.container.querySelector('[data-testid="review-done"]')).not.toBeNull();
+  });
+});

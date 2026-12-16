@@ -22,6 +22,10 @@ import type { QueryFn } from '@/llm/skill-runner';
 import { FakeGoogle } from './readers/helpers';
 import { claudeJson, fixtureVdp, NOW as VDP_NOW } from '../vdp/helpers';
 
+// D-107: this file exercises the `Org62-Sobject-Read` fallback transport; the default (the claude.ai connector) is
+// covered by tests/llm/org62-claudeai.test.ts.
+process.env.CC_ORG62_TRANSPORT = 'mcp';
+
 const traces = () => {
   const seen: RuntimeTraceEvent[] = [];
   return { seen, trace: (e: RuntimeTraceEvent) => void seen.push(e) };

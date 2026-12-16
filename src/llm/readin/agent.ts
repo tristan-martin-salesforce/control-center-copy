@@ -35,6 +35,7 @@ import { defaultClaudeExecutable, defaultScannerCwd } from '@/llm/env';
 import { classifyError, classifyMcpStatus, errorText, type ErrorClass } from '@/llm/errors';
 import { assertReadOnly, disallowedFor } from '@/llm/mcp-config';
 import { estimateCallCostUsd } from '@/llm/models';
+import { addOrg62Spend, org62SpendOf } from '@/llm/org62-agent-tool';
 import { safeLogText } from '@/llm/redact';
 import { isRealTool } from '@/llm/skill-runner';
 import { addUsage, usageFromBlock, usageFromModelUsage, type UsageTotals } from '@/llm/usage';
@@ -298,6 +299,9 @@ export class SdkResearchAgent implements ResearchAgent {
       const u = addUsage(...blocks.values());
       Object.assign(result, { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, cacheWriteTokens: u.cacheWriteTokens });
     }
+    // D-108: Org62 reads made through the in-process `soqlQuery` ran as their own one-call runs; their cost joins this run's
+    const org62Spend = org62SpendOf(input.mcpServers);
+    if (org62Spend?.calls) Object.assign(result, addOrg62Spend(result, org62Spend));
     result.output = input.state.output;
     if (error) {
       log({ event: 'error', code: error.code, tool: error.disallowedTool });

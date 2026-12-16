@@ -20,6 +20,8 @@ import type { GatewayConfig } from '@/llm/claude-env';
 import { mcpToolName, ORG62_SCAN_TOOLS, restrictedTools, SLACK_SCAN_TOOLS, traversalMcpServers } from '@/llm/mcp-config';
 import { SCANNER_MODEL } from '@/llm/models';
 import { runOneToolCall } from '@/llm/one-call';
+import { org62Transport } from '@/llm/org62-claudeai';
+import { org62Soql } from '@/llm/org62-soql';
 import { loadSkill } from '@/llm/skill-loader';
 import type { QueryFn } from '@/llm/skill-runner';
 
@@ -90,6 +92,10 @@ export interface LiveDetectorOptions {
   timeoutMs?: number;
   now?: () => Date;
   repoRoot?: string;
+  /** Org62 only (D-107): the claude.ai connector (default) or the hosted `Org62-Sobject-Read` server (CC_ORG62_TRANSPORT=mcp). */
+  org62Transport?: 'claudeai' | 'mcp';
+  /** Org62 over claude.ai: the dedicated Claude config dir (default: org62ClaudeDir()). */
+  org62ConfigDir?: string;
 }
 
 const SCAN_TOOLS = { slack: SLACK_SCAN_TOOLS as readonly string[], org62: ORG62_SCAN_TOOLS as readonly string[] };
@@ -147,6 +153,9 @@ export async function runOneReadLookup(look: { connector: 'slack' | 'org62'; too
   if (!SCAN_TOOLS[look.connector].includes(look.tool)) throw new Error(`refusing ${look.tool}: not on the ${look.connector} scan allowlist`);
   const skill = loadSkill(o.skillPath ?? IDENTITY_SKILL, o.repoRoot);
   const model = typeof skill.frontmatter.model === 'string' ? skill.frontmatter.model : SCANNER_MODEL;
+  if (look.connector === 'org62' && look.tool === 'soqlQuery' && (o.org62Transport ?? org62Transport()) === 'claudeai') {
+    return org62Soql(String(look.args.q ?? ''), { skill, ...(o.org62ConfigDir ? { configDir: o.org62ConfigDir } : {}), ...(o.queryFn ? { queryFn: o.queryFn } : {}), ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) });
+  }
   let servers: Record<string, unknown>;
   let gate: ReturnType<typeof restrictedTools>;
   try {

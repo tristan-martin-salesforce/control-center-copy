@@ -17,6 +17,7 @@
  */
 import { DEFAULT_AUTOPILOT_ASSET_HOSTS, type Destination, type SendingSettings } from '@/contract';
 import { trustedAssetHost } from '@/engines/vdp/asset-hosts';
+import { removedOwners } from '@/lib/vdp/payload';
 
 /** The `vdp.*` ops autopilot may make (D-60). Use-case edits are judgment: suggested, never auto-applied. */
 export const AUTOPILOT_VDP_OPS = Object.freeze(['create_company', 'create_vdp', 'update_vdp_header', 'add_vdp_asset', 'set_vdp_owners', 'generate_use_case'] as const);
@@ -37,7 +38,9 @@ export function autopilotRefusal(dest: Destination, sending: (Pick<SendingSettin
   const op = dest.action.slice(4);
   if (!(AUTOPILOT_VDP_OPS as readonly string[]).includes(op)) return `Autopilot never makes ${op}: a person approves it`;
   const input = (dest.input ?? {}) as { changes?: Array<{ before?: unknown; field?: unknown; value?: unknown }>; before?: unknown; field?: unknown; value?: unknown; pending?: unknown };
-  const changes = input.changes?.length ? input.changes : [{ before: input.before, field: input.field }];
+  const changes = input.changes?.length ? input.changes : [{ before: input.before, field: input.field, value: input.value }];
+  // D-106: taking a person off a VDP (Remove AE) is only ever your click, whatever else is true of the item
+  if (changes.some((c) => typeof c.field === 'string' && removedOwners({ field: c.field, before: c.before as never, value: c.value as never }).length)) return 'Autopilot never removes a person from a VDP: you approve it';
   if (changes.some((c) => !empty(c.before))) return 'Autopilot never changes a value already in VDP';
   // D-63: taking an opp off a VDP, the entitlement and a sales segment are a person's call; and autopilot applies each
   // item on its own, never one that still waits for a parent's new id

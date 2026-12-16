@@ -147,7 +147,7 @@ Handlers are in `src/reauth/`. Each has `status()` (read-only, never starts auth
 | Connector | Button | What happens |
 |---|---|---|
 | Slack | Re-auth Slack | Opens Terminal.app with `claude mcp login slack`. You finish the sign-in in the browser. |
-| Org62 | Re-auth Org62 | Opens Terminal.app with `claude mcp login Org62-Sobject-Read`. |
+| Org62 | Re-auth Org62 | Opens Terminal.app with the claude.ai sign-in for the `claude-org62` config folder (D-107, D-108); with `CC_ORG62_TRANSPORT=mcp`, `claude mcp login Org62-Sobject-Read`. |
 | Google | Reconnect Google | Runs `devbar mcpgw connectors connect google-workspace-readonly` (opens a browser and polls). |
 | devbar | Sign in to devbar / Restart devbar | `devbar auth login` / `devbar daemon start`. |
 | VDP | Re-auth VDP | Runs `~/.claude/scripts/refresh_vdp_fir_cookie.py --no-window`. Silent when your Okta session is live. If it prints "needs MFA" (it still exits 0, so the handler parses the output and rechecks the cookie), the result is `needs_user`; the button then offers the window mode, which opens Terminal and runs the script without the flag so you can complete MFA. Off-network gives instructions only. |

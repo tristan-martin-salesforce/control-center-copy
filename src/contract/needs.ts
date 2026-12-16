@@ -128,8 +128,11 @@ export type NeedGroupKey = z.infer<typeof NeedGroupKey>;
  * The existing routes a verb may run through POST /needs/:id/decide. None of them sends anything (*tenet: Nothing
  * leaves without approval*): approving a draft stays the Outbox's own path, a VDP push or a canvas Apply stays on Activity.
  */
-export const NeedDispatchRoute = z.enum(['acceptTriage', 'dismissTriage', 'itemAction', 'markItemSeen', 'rejectDraft', 'decideDcSuggestion', 'answerSpendHold', 'decideNeed', 'decideUseCaseCandidate']);
+export const NeedDispatchRoute = z.enum(['acceptTriage', 'dismissTriage', 'itemAction', 'markItemSeen', 'rejectDraft', 'decideDcSuggestion', 'answerSpendHold', 'decideNeed', 'decideUseCaseCandidate', 'patchActivity', 'patchEventUpdate', 'resolveActivity', 'claimMissed', 'dismissMissed', 'setVdpIdentity', 'draftVdpUpdate', 'setVdpCandidate']);
 export type NeedDispatchRoute = z.infer<typeof NeedDispatchRoute>;
+
+export const NeedCall = z.object({ route: NeedDispatchRoute, params: z.record(z.string(), z.string()).default({}), body: z.record(z.string(), z.unknown()).default({}) });
+export type NeedCall = z.infer<typeof NeedCall>;
 
 export const NeedVerb = z.object({
   id: NeedVerbId,
@@ -140,7 +143,9 @@ export const NeedVerb = z.object({
   /** The row's one primary verb (exactly one per row). */
   primary: z.boolean().default(false),
   /** The route and payload the page already calls; null: a navigation (`href`). */
-  call: z.object({ route: NeedDispatchRoute, params: z.record(z.string(), z.string()).default({}), body: z.record(z.string(), z.unknown()).default({}) }).nullable().default(null),
+  call: NeedCall.nullable().default(null),
+  /** Further calls the same decision runs after `call`, in order (a grouped VDP card stages one item per field set). */
+  calls: z.array(NeedCall).max(31).optional(),
   /** Where the verb goes when it is a navigation (Review in the Outbox, Open on Activity). */
   href: z.string().nullable().default(null),
   /** `answer`: the choices offered (a mapping question). */
@@ -155,6 +160,67 @@ export type NeedVerb = z.infer<typeof NeedVerb>;
 /** A person, account or opportunity a row is about, when known. */
 export const NeedRef = z.object({ id: Id.nullable(), label: z.string(), href: z.string().nullable().default(null) });
 export type NeedRef = z.infer<typeof NeedRef>;
+
+/** Daily Review (D-104): what a row's review is about, and how soon it should be seen. */
+export const ReviewScope = z.enum(['time', 'org62', 'vdp', 'other']);
+export type ReviewScope = z.infer<typeof ReviewScope>;
+/** 0 overdue logging, 1 money (DCs and the opp picks that unlock one), 2 today / this week, 3 backfill. */
+export const ReviewTier = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
+export type ReviewTier = z.infer<typeof ReviewTier>;
+/** The `scope` query of GET /needs: a review's lane, or `all` (every reviewable row). */
+export const NeedsScope = z.enum(['time', 'org62', 'vdp', 'all']);
+export type NeedsScope = z.infer<typeof NeedsScope>;
+export const NeedsQuery = z.object({ scope: NeedsScope.optional() });
+export type NeedsQuery = z.infer<typeof NeedsQuery>;
+
+/** One fact behind a review question (read-only context; `Duration` rows show hours the row already carries). */
+export const NeedEvidence = z.object({
+  label: z.string(),
+  detail: z.string().nullable().optional(),
+  url: z.string().nullable().optional(),
+  at: z.string().nullable().optional(),
+  kind: z.enum(['meeting', 'note', 'slack', 'mail', 'doc', 'org62', 'calendar', 'session', 'other']),
+});
+export type NeedEvidence = z.infer<typeof NeedEvidence>;
+
+/** The app's one suggested answer, with why and how sure. */
+export const NeedSuggestion = z.object({ label: z.string(), why: z.string(), confidence: z.enum(['sure', 'likely', 'unsure']) });
+export type NeedSuggestion = z.infer<typeof NeedSuggestion>;
+
+/**
+ * An alternate answer. `verb` is a verb the row already offers (with a `call`); `input` overrides that verb's call body
+ * (shallow), so a pick runs the same route, audit entry and Undo as the verb itself (decide with `choiceId`).
+ */
+export const NeedChoice = z.object({
+  id: z.string().min(1).max(200),
+  label: z.string(),
+  detail: z.string().nullable().optional(),
+  verb: z.string(),
+  input: z.record(z.string(), z.unknown()).optional(),
+});
+export type NeedChoice = z.infer<typeof NeedChoice>;
+
+/**
+ * D-106: one field a review question lets you type or pick before you accept it (a VDP item's inputs: the same fields
+ * its Apply shows). Sent back as `values` on the decide; the ones the row's verb already carries are the suggestions.
+ */
+export const NeedInput = z.object({
+  /** The wire field name (`persona`, `execution_target_date`, `account_executives`). */
+  field: z.string(),
+  label: z.string(),
+  required: z.boolean().default(false),
+  multiline: z.boolean().default(false),
+  /** Allowed values when the field is an enum (empty: free text). */
+  options: z.array(z.string()).default([]),
+  /** The app's suggested value, as text (a list is joined with ", "); null: you type it. */
+  suggested: z.string().nullable().default(null),
+  /**
+   * A grouped card (one VDP's missing values): the Apply key of the item this field belongs to. Its `values` key on the
+   * decide is then `${item}::${field}` (two items can both have a `persona`); absent: the field name alone.
+   */
+  item: z.string().optional(),
+});
+export type NeedInput = z.infer<typeof NeedInput>;
 
 export const NeedRow = z.object({
   /** Stable: `kind:sourceId` (the triage item, draft, suggestion, hold … it stands for). */
@@ -180,6 +246,32 @@ export const NeedRow = z.object({
   /** What it is about (`item:<id>`): two providers surfacing the same thing keep one row (`also` names the other kinds). */
   subject: z.string().nullable().default(null),
   also: z.array(NeedKind).default([]),
+  // ---- Daily Review (D-104): all optional, so a row without them reads as before ----------------------------------
+  /** One line: the question a one-at-a-time review asks ("Which opp is the 1.5 h on Tue 24 Nov for?"). */
+  question: z.string().optional(),
+  /** What the question rests on (max 6). */
+  evidence: z.array(NeedEvidence).max(6).optional(),
+  suggestion: NeedSuggestion.nullable().optional(),
+  /** Up to 3 alternates; picking one is a decide with its `choiceId`. */
+  choices: z.array(NeedChoice).max(3).optional(),
+  /** D-106: the fields an item lets you fill in before accepting (VDP rows that need a value). */
+  inputs: z.array(NeedInput).max(32).optional(),
+  /** Rows "like it" share a key: `${kind}|${account|none}|${series|domain|none}|${suggested target}`. */
+  batchKey: z.string().nullable().optional(),
+  batchWhy: z.enum(['same account', 'same recurring series', 'same attendee domain', 'same change']).nullable().optional(),
+  /** Seconds a review of this row takes (time 20, DC 30, use case 30). */
+  estimateSec: z.number().int().min(0).optional(),
+  reviewTier: ReviewTier.optional(),
+  reviewScope: ReviewScope.optional(),
+  /**
+   * Phase 2: the Org62 lane's three questions share two kinds (`time_ready_to_log` for the first two, `dc_suggestion` for
+   * a missed opp; their source ids start `update:`, `relog:`, `missed:`), so a page that must tell them apart reads this.
+   * Phase 3 (D-106): the VDP lane's item rows (kind `vdp_change`; source ids `identity:`, `value:`, `asset:`, `wrong:`, `ae:`):
+   * `vdp_identity` the company identity "Needs you", `vdp_value` an item that needs a value, `vdp_asset` an asset
+   * candidate, `vdp_wrong` a value that looks wrong, `vdp_ae` add the AE the Specialist Forecast names, `vdp_new_company` a company VDP lacks (one card per company, whatever the Org62 accounts). Accepting one
+   * stages an Outbox item (or saves a local mapping): it never pushes.
+   */
+  reviewKind: z.enum(['event_correction', 'not_in_org62', 'missed_opp', 'vdp_identity', 'vdp_value', 'vdp_asset', 'vdp_wrong', 'vdp_ae', 'vdp_new_company']).optional(),
 });
 export type NeedRow = z.infer<typeof NeedRow>;
 
@@ -192,6 +284,9 @@ export const NeedsPayload = z.object({
   generatedAt: IsoDateTime,
   /** Kinds whose provider failed this time (they show zero rows; the page still renders). */
   partial: z.array(NeedKind).default([]),
+  /** With `scope`: the review's seconds in all, and per scope (rows ranked by reviewTier, see engines/needs/review-order). */
+  estimateSec: z.number().int().min(0).optional(),
+  byScope: z.record(ReviewScope, z.object({ count: z.number().int().min(0), estimateSec: z.number().int().min(0) })).optional(),
 });
 export type NeedsPayload = z.infer<typeof NeedsPayload>;
 
@@ -200,8 +295,16 @@ export type NeedRowParams = z.infer<typeof NeedRowParams>;
 
 export const DecideNeedRowRequest = z.object({
   verb: NeedVerbId,
-  /** `answer`: the picked choice. */
-  choiceId: Id.optional(),
+  /**
+   * `answer`: the picked answer. Otherwise one of the row's `choices` (D-104): its `verb` and `input` run through the
+   * same route as the row's own verb (one audited, undoable change); `verb` then names that choice's verb.
+   */
+  choiceId: z.string().min(1).max(200).optional(),
+  /**
+   * D-106: what you typed for an item that needs a value (wire field → text), merged over the values the row's
+   * `draftVdpUpdate` verb carries. Refused on any other verb.
+   */
+  values: z.record(z.string(), z.string().max(10_000)).optional(),
   /** `dismiss` / `reject`: a reason other than the row's default. */
   reason: z.string().trim().min(2).max(200).optional(),
   /** `snooze`: when it comes back (default: the next working morning). */

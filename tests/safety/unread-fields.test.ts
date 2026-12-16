@@ -20,7 +20,6 @@ const ALLOWED: Record<string, string> = {
   'src/components/time/path-derive.ts:field:QuarterTruth.spill': 'F4: the card tells no batch; delete in a path-derive chunk',
   // F1 (2026-11-23 lanes review, R2-1): FixLane.tsx / ToLogView.tsx (F6's files) pass today's day; until then lane 1
   // falls back to the latest row's quarter. Drop this entry when they do.
-  'src/components/time/fix-derive.ts:field:FixInput.today': 'F6 wires it in FixLane.tsx and ToLogView.tsx',
   // C4 (2026-11-23) took the Needs you count line that read it; C6 draws lane 3 (Sending) from it and drops this entry
 };
 

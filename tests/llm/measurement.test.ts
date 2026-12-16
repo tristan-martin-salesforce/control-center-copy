@@ -331,6 +331,17 @@ describe('skill runner: measurement, digest and prompt guard', () => {
     expect((await new AgentSdkSkillRunner({ prefixTripwireTokens: 500_000, queryFn: cli(steps(), fresh()), promptGuard: false }).run(off.input, off.store)).ok).toBe(true);
   });
 
+  it('`scan.longPrompt: allow` lifts the guard for that one run (the retry of a window that cannot be split)', async () => {
+    const steps = (): FakeStep[] => [
+      { tool: SEARCH, input: { query: `-from:<@${ME}>` }, usage: { input_tokens: 500, output_tokens: 300, cache_read_input_tokens: 90_000 }, response: asBlocks(slackSearchRaw(30, 900)) },
+      coverage,
+      finish,
+    ];
+    const s = await setup();
+    const input = { ...s.input, vars: { ...(s.input.vars ?? {}), 'scan.longPrompt': 'allow' } };
+    expect((await new AgentSdkSkillRunner({ prefixTripwireTokens: 500_000, queryFn: cli(steps(), fresh()) }).run(input, s.store)).ok).toBe(true);
+  });
+
   it('a run that already finished is only stopped, not failed, when its closing reply would cross the tier', async () => {
     const { store, input } = await setup();
     const seen = fresh();

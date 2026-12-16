@@ -8,6 +8,10 @@ import { allHandlers, devbarHandler, org62Handler, slackHandler, vdpHandler } fr
 import { loginCommand, terminalAppleScriptArgs } from '../../src/reauth/terminal';
 import type { ReauthDeps } from '../../src/reauth/types';
 
+// D-107: this file exercises the `Org62-Sobject-Read` fallback transport; the default (the claude.ai connector) is
+// covered by tests/llm/org62-claudeai.test.ts.
+process.env.CC_ORG62_TRANSPORT = 'mcp';
+
 let dir: string;
 const NOW = 1_800_000_000_000;
 const PAT = 'Bearer super-secret-pat-value';

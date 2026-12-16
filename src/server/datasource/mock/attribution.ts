@@ -5,10 +5,12 @@
  * it in opp_engagement); the DC batch runs on the first read and on Refresh. No Org62 here: the covered-AE lookup
  * searches the store's people, and nothing is read or sent anywhere.
  */
-import { attributionSettingsOf, type ActivityEntry, type CoveredAeLookupResult, type DcSuggestion, type DcSuggestionsPayload, type DecideDcSuggestionRequest, type MappingRuleView, type OppRundown, type Opportunity } from '@/contract';
+import { attributionSettingsOf, type ActivityEntry, type CoveredAeLookupResult, type DcSuggestion, type DcSuggestionsPayload, type DecideDcSuggestionRequest, type MappingRuleView, type OppRundown, type Opportunity, type CorrectionPreview } from '@/contract';
 import { weekStart } from '@/engines/activity/time';
 import { decideDc, planDcSuggestions, type DcCandidateOpp } from '@/engines/attribution/dc';
 import { oppRundown } from '@/engines/attribution/rundown';
+import { planCorrection } from '@/engines/attribution/correction';
+import { canvasHolds, markCanvasHolds } from '@/lib/canvas/payload';
 import { planLearning, ruleActive, type Chosen } from '@/engines/attribution/rules';
 import { rollupEngagement, totalsByOpp, engagementSummaries, type EngagementRow } from '@/engines/attribution/engagement';
 import { coverageRefsOf } from '@/engines/attribution/coverage';
@@ -84,6 +86,15 @@ export class MockAttribution {
     return { ...this.host.suggestContext(), attribution: this.extras(withEngagement) };
   }
 
+  /** Opps added from Org62 by hand (the db keeps them in kv): a reason to propose a DC on them (dc.ts `added`). */
+  readonly added = new Map<string, { at: string; label: string | null }>();
+
+  noteAddedOpps(adds: ReadonlyArray<{ oppId: string; label?: string | null }>): void {
+    const at = this.host.now().toISOString();
+    for (const a of adds) this.added.set(a.oppId, { at, label: a.label?.trim() ? a.label.trim().slice(0, 120) : (this.added.get(a.oppId)?.label ?? null) });
+    this.runBatch();
+  }
+
   /** A correction on a Time row: learn inside the row's own change (the caller's tx), as the db does. */
   learnFromRow(tx: Tx, cur: ActivityEntry, next: ActivityEntry): void {
     const chosen: Chosen | null = next.internal && !cur.internal ? { oppId: null, accountId: null, internal: true } : next.oppId && next.oppId !== cur.oppId ? { oppId: next.oppId, accountId: this.host.store().get('opps', next.oppId)?.accountId ?? null } : null;
@@ -124,7 +135,7 @@ export class MockAttribution {
     const other = new Set(s.all('missedOpps').filter((x) => x.otherDcs.length && x.oppId).map((x) => x.oppId!));
     const acct = new Map(s.all('accounts').map((a) => [a.id, a.name] as const));
     const world = worldOfContract({ opps: s.all('opps'), accounts: s.all('accounts'), people: s.all('people'), activity: [], today: '9999-12-31', attribution: this.extras(false) });
-    return world.opps.map((o) => ({ ...o, accountName: o.accountId ? (acct.get(o.accountId) ?? null) : null, requested: requested.has(o.id), sweepClaim: claims.has(o.id), otherArchitectDc: other.has(o.id), ...mockSfrFields(o.id, o.products) }));
+    return world.opps.map((o) => ({ ...o, accountName: o.accountId ? (acct.get(o.accountId) ?? null) : null, requested: requested.has(o.id), sweepClaim: claims.has(o.id), otherArchitectDc: other.has(o.id), ...(this.added.has(o.id) ? { addedByMe: this.added.get(o.id)! } : {}), ...mockSfrFields(o.id, o.products) }));
   }
 
   /** The DC batch (the db's `attribution.dc_suggest`): plan from engagement and write the changes (not undoable: the app's own). */
@@ -141,6 +152,7 @@ export class MockAttribution {
       totals: totalsByOpp(this.engagement(), weekStart(qStart)),
       coveredAes: this.extras(false).coveredAes ?? [],
       asOf: this.today(),
+      quarterStart: qStart,
       dcProducts: a.dcProducts,
       minAmount: Number(personaOf(settings).thresholds.missedOppMinAmountUsd ?? DEFAULT_MIN_AMOUNT),
       dcSplit: a.dcSplit,
@@ -220,6 +232,17 @@ export class MockAttribution {
     const world = worldOfContract(ctx);
     const opps = oppRundown(a, { opps: world.opps, totals4w: totals, coveredAes: ctx.attribution?.coveredAes ?? [], asOf: today, ...(q.accountId ? { accountIds: [q.accountId] } : {}) });
     return { entryId: q.entryId ?? null, needsAsk: a ? a.needsAsk : true, opps: opps.map((o) => ({ ...o, accountName: o.accountId ? (s.get('accounts', o.accountId)?.name ?? null) : null })) };
+  }
+
+  /** D-104 (Phase 2): which other proposed rows the rule this answer teaches would move to the same opp (nothing is written). */
+  previewCorrection(entryId: string, oppId: string): CorrectionPreview {
+    const s = this.host.store();
+    const entry = s.get('activity', entryId);
+    if (!entry) throw notFound('Activity entry', entryId);
+    if (!s.get('opps', oppId)) throw notFound('Opportunity', oppId);
+    const ctx = this.context(false);
+    const rows = markCanvasHolds(s.all('activity'), canvasHolds(s.all('drafts')));
+    return { alsoFixes: planCorrection({ entry, oppId, rows, ctx, now: this.host.now().toISOString(), internalOk: !!ctx.internalActivity, newId: (k) => `preview:${k.kind}:${k.pattern}` }).also };
   }
 
   lookupAe(q: string): CoveredAeLookupResult {

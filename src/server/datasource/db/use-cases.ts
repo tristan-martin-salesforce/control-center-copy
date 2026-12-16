@@ -30,7 +30,7 @@ import type { World } from '@/engines/attribution/types';
 import type { UseCaseCreate, UseCaseHolds } from '@/engines/activity/use-cases';
 import { oppIdsOf } from '@/lib/vdp/types';
 import { DecideError, decideCandidate, landingOf, pendingCandidateCreates, stagePlanOf, withoutCandidateDuplicates, type CanvasOpp } from '@/engines/use-cases/stage';
-import { attributeMention, findMatch, planCandidates, signalOf } from '@/engines/use-cases/plan';
+import { attributeMention, findMatch, planCandidates, signalOf, tidyCandidates } from '@/engines/use-cases/plan';
 import { candidatesPayload, candidateView } from '@/engines/use-cases/view';
 import { mentionsOf } from '@/engines/use-cases/mentions';
 import { productVocabulary } from '@/engines/use-cases/vocab';
@@ -309,11 +309,17 @@ export async function runUseCaseExtract(db: Db, userId: string, now: Date, deps:
     const l = landingOf(c, c.oppId ? (opps.get(c.oppId)?.org62Id ?? null) : null, { org62: org62.records.filter((r) => !r.goneAt), vdp: vdps.flatMap((v) => v.snapshot.useCases.map((u) => ({ id: u.id, title: u.title, vdpSlug: v.snapshot.slug }))), sentCreate: (k) => holds.sentCreates.get(k) });
     if (l) landed.push({ ...c, ...l, updatedAt: now.toISOString() });
   }
-  const counts = { sources: sources.length, ...plan.counts, unsure: [...unsure.values()].reduce((s, x) => s + x.length, 0), calls: model?.calls ?? 0, costUsd: model?.costUsd ?? 0, landed: landed.length };
+  // the tidy pass: what is waiting and no longer reads as a use case under today's rules, or has a twin, is put away
+  const tidy = tidyCandidates(candidates.filter((c) => !landed.some((l) => l.id === c.id)), productVocabulary(products));
+  const counts = { sources: sources.length, ...plan.counts, unsure: [...unsure.values()].reduce((s, x) => s + x.length, 0), calls: model?.calls ?? 0, costUsd: model?.costUsd ?? 0, landed: landed.length, tidied: tidy.reject.length };
   await withChangeSet({ db, userId, actor: actors.engine(USE_CASES_ENGINE), reason: `Use cases to add: ${plan.counts.created} new, ${plan.counts.attached} with more evidence, ${landed.length} landed`, undoable: false }, async (tx) => {
     for (const c of plan.creates) await insertCandidate(tx, userId, c);
     for (const u of plan.updates) await updateCandidate(tx, userId, u.after);
     for (const c of landed) await updateCandidate(tx, userId, c);
+    for (const t of tidy.reject) {
+      const c = plan.updates.find((u) => u.after.id === t.id)?.after ?? candidates.find((x) => x.id === t.id);
+      if (c) await updateCandidate(tx, userId, { ...c, status: 'rejected', rejectReason: t.reason, decidedAt: now.toISOString(), updatedAt: now.toISOString() });
+    }
     const prev = (await tx.execute<{ value: unknown }>(sql`select value from user_settings where owner_user_id = ${userId} and key = ${USE_CASES_KV}`)).rows[0]?.value;
     await putKv(tx, userId, USE_CASES_KV, { at: now.toISOString(), counts }, prev);
   });

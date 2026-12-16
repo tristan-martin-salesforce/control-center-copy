@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
 
-import { attributionSettingsOf, EMPTY_DC_CONTEXT, type ActivityEntry, type CoveredAeLookupResult, type DcSuggestion, type DcSuggestionsPayload, type DecideDcSuggestionRequest, type MappingRuleView, type OppRundown, type Settings } from '@/contract';
+import { attributionSettingsOf, EMPTY_DC_CONTEXT, type ActivityEntry, type CoveredAeLookupResult, type DcSuggestion, type DcSuggestionsPayload, type DecideDcSuggestionRequest, type MappingRuleView, type OppRundown, type Settings, type CorrectionPreview } from '@/contract';
 import { actors, withChangeSet } from '@/db/changeset';
 import type { Db, DbOrTx, Tx } from '@/db/client';
 import { enqueueJob } from '@/db/queue';
@@ -39,11 +39,12 @@ import { loggingProfile } from '@/engines/activity/persona';
 import { org62RecordUrl } from '@/projections/links';
 import { extKey } from './ext';
 import { loadDcContexts, sfrCandidateFields } from './attribution-sfr';
+import { previewCorrectionOf } from './attribution-correction';
 
 export { OPP_SFR_EXT, markSpecialistForecasts, oppSfrOf, sfrCandidateFields, loadDcContexts } from './attribution-sfr';
 import { loadModel, type ReadModel } from './model';
 import { everything } from './reads/scope';
-import type { WriteCtx } from './store/common';
+import { writeKv, type WriteCtx } from './store/common';
 import { mergeExt, upsertOpportunityFromOrg62 } from './store/projections';
 import { liveDcRequest } from '@/server/deals/dc-requests';
 import { loadDcRequests } from './store/dc-requests';
@@ -54,6 +55,22 @@ export const ORG62_DISCOVER_JOB = 'org62.discover';
 export const ATTRIBUTION_QUEUE = 'maintenance';
 /** kv: when the DC batch last ran, and the discovery's last run (cadence). */
 export const DC_SUGGEST_KV = 'cc.attribution.dc_suggest';
+/** Opps the user added from Org62 by hand ({ [oppId]: { at, label } }): a reason to propose a DC (dc.ts `added`). */
+export const ADDED_OPPS_KV = 'cc.attribution.added_opps';
+const ADDED_KEEP_MS = 120 * 86_400_000;
+export type AddedOpps = Record<string, { at: string; label: string | null }>;
+
+/** The adds still worth remembering (this quarter is at most ~92 days; a bad value reads as none). */
+export function addedOppsOf(raw: unknown, now: Date): AddedOpps {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: AddedOpps = {};
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    const x = v as { at?: unknown; label?: unknown } | null;
+    if (!x || typeof x.at !== 'string' || !(now.getTime() - Date.parse(x.at) < ADDED_KEEP_MS)) continue;
+    out[id] = { at: x.at, label: typeof x.label === 'string' ? x.label : null };
+  }
+  return out;
+}
 export const DISCOVER_KV = 'cc.attribution.discover';
 /** kv: the covered-AE lookups' Org62 hits per name, kept 7 days. */
 export const AE_LOOKUP_KV = 'cc.attribution.ae_lookup';
@@ -164,7 +181,7 @@ export function contextOf(m: ReadModel, now: Date, extras?: RowExtras): SuggestC
 
 /** What the engine reads besides the read model (learned rules, channels, series, engagement, covered AEs). */
 export async function loadRowExtras(db: DbOrTx, userId: string, s: Settings, kv: Map<string, unknown>, today: string): Promise<RowExtras> {
-  const [rules, ch, series, eng, domains, me] = [
+  const [rules, ch, series, eng, domains, me, evDomains] = [
     await loadRules(db, userId),
     await db.execute<{ external_id: string; name: string | null; account_id: string | null; opportunity_id: string | null }>(sql`
       select c.external_id, lower(c.name) as name, m.account_id, m.opportunity_id
@@ -178,11 +195,17 @@ export async function loadRowExtras(db: DbOrTx, userId: string, s: Settings, kv:
       select l.account_id, l.normalized_value as value from account_aliases l join accounts a on a.id = l.account_id
        where a.owner_user_id = ${userId} and l.kind::text = 'domain'`),
     await db.execute<{ email: string | null }>(sql`select email from users where id = ${userId}`),
+    // D-104 (Phase 2): a meeting's external attendee domains, for the signal when its row carries no attendee emails
+    await db.execute<{ id: string; d: string[] }>(sql`
+      select id, external_domains as d from calendar_events
+       where owner_user_id = ${userId} and cardinality(coalesce(external_domains, '{}')) > 0 and starts_at > now() - interval '180 days'`),
   ];
   const channels: NonNullable<RowExtras['channels']> = {};
   for (const r of ch.rows) if (r.name) channels[r.name] = { id: r.external_id, accountId: r.account_id, oppId: r.opportunity_id };
   const seriesOf: Record<string, string> = {};
   for (const r of series.rows) seriesOf[r.id] = r.rid;
+  const eventDomains: Record<string, string[]> = {};
+  for (const r of evDomains.rows) eventDomains[r.id] = r.d;
   const accountDomains: Record<string, string[]> = {};
   for (const r of domains.rows) (accountDomains[r.account_id] ??= []).push(r.value);
   const oppVia: Record<string, 'book' | 'discovered' | 'covered_ae'> = {};
@@ -196,6 +219,7 @@ export async function loadRowExtras(db: DbOrTx, userId: string, s: Settings, kv:
     rules,
     channels,
     seriesOf,
+    eventDomains,
     engagement: engagementSummaries(eng, today),
     coveredAes: coverageRefsOf(attributionSettingsOf(s.time).coveredAes),
     oppTeams: await loadOppTeams(db, userId),
@@ -338,6 +362,16 @@ export async function loadDcSuggestionRows(db: DbOrTx, userId: string, quarter?:
   return r.rows.map(rowOf);
 }
 
+/**
+ * Opps the user inserted by hand, from the audit log: the adds from before the marker existed, and any path that
+ * forgot to mark one. The marker (kv) wins where both know an opp, since it carries the linked row's title.
+ */
+export async function auditedUserAdds(db: DbOrTx, userId: string, now: Date): Promise<AddedOpps> {
+  const since = new Date(now.getTime() - ADDED_KEEP_MS).toISOString();
+  const r = await db.execute<{ id: string; at: Date | string }>(sql`select entity_id as id, min(created_at) as at from audit_events where owner_user_id = ${userId} and entity_type = 'opportunities' and op = 'insert' and actor_kind = 'user' and created_at >= ${since}::timestamptz group by entity_id`);
+  return Object.fromEntries(r.rows.map((x) => [x.id, { at: iso(x.at) ?? new Date(x.at).toISOString(), label: null }]));
+}
+
 /** The DC rule's inputs from the read model (opps with requests, other architects' DCs, the sweep's claims). */
 export async function dcCandidates(db: DbOrTx, m: ReadModel, extras: RowExtras): Promise<DcCandidateOpp[]> {
   const userId = m.ctx.userId;
@@ -347,7 +381,9 @@ export async function dcCandidates(db: DbOrTx, m: ReadModel, extras: RowExtras):
   const other = new Set(m.all('missedOpps').filter((x) => x.otherDcs.length && x.oppId).map((x) => x.oppId!));
   const world = worldOfContract({ opps: m.all('opps'), accounts: m.all('accounts'), people: m.all('people'), activity: [], today: '9999-12-31', attribution: extras });
   const acct = new Map(m.all('accounts').map((a) => [a.id, a.name] as const));
-  return world.opps.map((o) => ({ ...o, accountName: o.accountId ? (acct.get(o.accountId) ?? null) : null, requested: requested.has(o.id), sweepClaim: claims.has(o.id), otherArchitectDc: other.has(o.id), ...sfrCandidateFields(m.ctx.kv, o.id, o.products) }));
+  const now = new Date();
+  const added = { ...(await auditedUserAdds(db, userId, now)), ...addedOppsOf(m.ctx.kv.get(ADDED_OPPS_KV), now) };
+  return world.opps.map((o) => ({ ...o, accountName: o.accountId ? (acct.get(o.accountId) ?? null) : null, requested: requested.has(o.id), sweepClaim: claims.has(o.id), otherArchitectDc: other.has(o.id), ...(added[o.id] ? { addedByMe: added[o.id] } : {}), ...sfrCandidateFields(m.ctx.kv, o.id, o.products) }));
 }
 
 /** The daily batch: rebuild nothing, read the rollup, plan, write (one change set, not undoable: it is the app's own). */
@@ -363,7 +399,7 @@ export async function runDcBatch(db: Db, userId: string, now: Date): Promise<{ s
   const [opps, eng, existing] = [await dcCandidates(db, m, extras), await loadEngagement(db, userId, weekStart(qStart)), await loadDcSuggestionRows(db, userId, quarter)];
   const a = attributionSettingsOf(s.time);
   const minAmount = Number(personaOf(s).thresholds.missedOppMinAmountUsd ?? DEFAULT_MIN_AMOUNT);
-  const plan = planDcSuggestions({ opps, totals: totalsByOpp(eng, weekStart(qStart)), coveredAes: extras.coveredAes ?? [], asOf: today, dcProducts: a.dcProducts, minAmount: Number.isFinite(minAmount) ? minAmount : DEFAULT_MIN_AMOUNT, dcSplit: a.dcSplit, quarter, existing, newId: () => randomUUID(), ...dbCallsOf(m, now.toISOString()) });
+  const plan = planDcSuggestions({ opps, totals: totalsByOpp(eng, weekStart(qStart)), coveredAes: extras.coveredAes ?? [], asOf: today, quarterStart: qStart, dcProducts: a.dcProducts, minAmount: Number.isFinite(minAmount) ? minAmount : DEFAULT_MIN_AMOUNT, dcSplit: a.dcSplit, quarter, existing, newId: () => randomUUID(), ...dbCallsOf(m, now.toISOString()) });
   const before = new Map(existing.map((x) => [x.id, x] as const));
   const changed = plan.upserts.filter((u) => JSON.stringify({ ...before.get(u.id), decidedAt: undefined }) !== JSON.stringify({ ...u, decidedAt: undefined }));
   if (changed.length) {
@@ -490,6 +526,20 @@ export class DbAttribution {
     await enqueueJob(w.tx, { ownerUserId: w.userId, kind: OPP_ENGAGEMENT_JOB, queue: ATTRIBUTION_QUEUE, payload: { trigger: 'change' }, dedupeKey: `${OPP_ENGAGEMENT_JOB}:${w.userId}:change`, runAt: new Date(w.now.getTime() + 60_000), maxAttempts: 2, timeoutSeconds: 600 }).catch(() => undefined);
   }
 
+  /**
+   * Opps the user just added from Org62 (a Time row's pick, Deals ▸ add): remember them in the same change set, and queue
+   * the DC batch (local data only) so the proposal is there in seconds, not at 06:45.
+   */
+  async noteAddedOpps(w: WriteCtx, adds: ReadonlyArray<{ oppId: string; label?: string | null }>): Promise<void> {
+    if (!adds.length) return;
+    const next = addedOppsOf(w.kv.get(ADDED_OPPS_KV), w.now);
+    const at = w.now.toISOString();
+    for (const a of adds) next[a.oppId] = { at, label: a.label?.trim() ? a.label.trim().slice(0, 120) : (next[a.oppId]?.label ?? null) };
+    await writeKv(w, ADDED_OPPS_KV, next);
+    this.invalidate();
+    await enqueueJob(w.tx, { ownerUserId: w.userId, kind: DC_SUGGEST_JOB, queue: ATTRIBUTION_QUEUE, payload: { trigger: 'added_opp' }, dedupeKey: `${DC_SUGGEST_JOB}:${w.userId}:added`, runAt: new Date(w.now.getTime() + 3_000), maxAttempts: 2, timeoutSeconds: 300 }).catch(() => undefined);
+  }
+
   async rules(): Promise<{ rules: MappingRuleView[] }> {
     const m = await this.host.model();
     const all = await loadRules(this.host.db, m.ctx.userId, { all: true });
@@ -564,6 +614,12 @@ export class DbAttribution {
     const n0 = (await loadDcSuggestionRows(this.host.db, userId)).filter((x) => x.state === 'new').length;
     this.host.publish(['jobs'], [String(queued.result.id)], 'attribution.refresh');
     return { queued: true, suggestions: n0, note: 'The worker re-reads your engagement and refreshes the suggestions in a moment' };
+  }
+
+  /** D-104 (Phase 2): which other proposed rows the rule this answer teaches would move to the same opp (nothing is written). */
+  async previewCorrection(entryId: string, oppId: string): Promise<CorrectionPreview> {
+    const m = await this.host.model();
+    return previewCorrectionOf(m, this.ctx(m, await this.ensureExtras(m)), entryId, oppId, this.host.now());
   }
 
   async rundown(q: { entryId?: string; accountId?: string }): Promise<OppRundown> {

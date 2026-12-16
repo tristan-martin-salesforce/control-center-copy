@@ -70,6 +70,9 @@ describe('mock DataSource', () => {
     // D-70: the run's writes and one row's landings
     sample.getCanvasWrites = { params: { id: staged.entity.draftIds[0] } };
     sample.getRecordLandings = { query: { kind: 'activity_event', id: 'ac_tue_globex' } };
+    // D-104 Phase 2: the correction preview names a row and an opp
+    const picker = await ds.getOppOptions({ query: { entryId: 'ac_tue_globex' } } as never);
+    sample.previewCorrection = { query: { entryId: 'ac_tue_globex', oppId: picker.opps[0]!.id } };
     for (const key of Object.keys(routes) as RouteKey[]) {
       const def = routes[key];
       if (def.method !== 'GET' || 'stream' in def) continue;

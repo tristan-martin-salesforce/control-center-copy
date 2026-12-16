@@ -17,6 +17,7 @@
  * Never logs or stores content.
  */
 import { parseSlackChannel, parseSlackSearch, parseSlackThread, unwrapToolOutput, type ParsedSlackMessage } from '../connectors/slack/parse';
+import { soqlTextOf } from './org62-claudeai';
 
 /** Bare MCP tool name (`mcp__slack__slack_read_thread` → `slack_read_thread`). */
 const bare = (name: string) => name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, '');
@@ -120,8 +121,8 @@ function dropAttributeUrls(v: unknown): unknown {
 
 /** Org62: a SOQL result as compact JSON without per-row `attributes.url`, or null when it is not a SOQL result. */
 export function soqlDigest(toolName: string, toolResponse: unknown): ToolDigest | null {
-  if (bare(toolName) !== 'soqlQuery') return null;
-  const raw = toolOutputText(toolResponse);
+  if (bare(toolName) !== 'soqlQuery' && bare(toolName) !== 'dispatch_readonly') return null;
+  const raw = soqlTextOf(toolOutputText(toolResponse));
   const t = raw.trim();
   if (!t.startsWith('{')) return null;
   let j: { records?: unknown };

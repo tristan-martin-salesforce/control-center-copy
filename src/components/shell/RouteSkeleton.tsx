@@ -15,6 +15,7 @@ import { usePathname } from 'next/navigation';
 import type { ComponentType } from 'react';
 import { BriefsSkeleton } from '../../../app/briefs/_briefs/BriefsSkeleton';
 import { OutboxSkeleton } from '../../../app/outbox/_outbox/OutboxSkeleton';
+import { ReviewSkeleton } from '../../../app/review/_review/ReviewSkeleton';
 import { TriageSkeleton } from '../../../app/triage/_triage/TriageSkeleton';
 import { WorkSkeleton } from '../../../app/work/_list/WorkSkeleton';
 import { AgentsSkeleton, ToolsSkeleton } from '@/components/agents/AgentsSkeleton';
@@ -35,6 +36,7 @@ const ROUTE_SKELETONS: Record<string, ComponentType> = {
   '/': HomeSkeleton,
   '/today': TodaySkeleton,
   '/triage': TriageSkeleton,
+  '/review': ReviewSkeleton,
   '/outbox': OutboxSkeleton,
   '/assistant': AssistantSkeleton,
   '/work': WorkSkeleton,

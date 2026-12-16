@@ -36,6 +36,8 @@ import { FooterVersion } from './FooterVersion';
 import { GuideRoot } from '@/guide/GuideRoot';
 import { timeBadges } from '@/components/time/badges';
 import { useNeeds } from '@/components/needs/useNeeds';
+import { needsYouCount, reviewCount } from '@/components/review/model';
+import { useReviewNeeds } from '@/components/review/useReviewNeeds';
 import { needsCount } from '@/engines/needs/count';
 
 export function LogoTile({ className }: { className?: string }) {
@@ -57,8 +59,10 @@ export function LogoTile({ className }: { className?: string }) {
 // ── Counts ──────────────────────────────────────────────────────────────────────────────────
 
 /** `needs`: the Needs-you queue's total (needsCount over GET /needs), the one count every surface shows. */
-export function navCount(today: TodayPayload | undefined, key: NavCountKey | undefined, needs?: number): number | undefined {
+export function navCount(today: TodayPayload | undefined, key: NavCountKey | undefined, needs?: number, review?: number): number | undefined {
   if (key === 'needs') return needs;
+  // Review: the rows the Daily Review walks (a slice of the queue), so the number matches its "N of M"
+  if (key === 'review') return review;
   if (!today || !key) return undefined;
   if (key === 'today') return today.nowStack.cards.length + today.moreToday.count;
   // Time: the admin items waiting for Apply (loud), else the VDPs that need you (quiet, D-59); the sum of Time's tab
@@ -318,7 +322,10 @@ export function Sidebar({ collapsed: collapsedProp, today: todayProp, health: he
   const today = todayProp ?? chrome.today.data;
   const health = healthProp ?? chrome.health.data;
   const needsQ = useNeeds({ enabled: needsProp === undefined });
-  const needs = needsProp ?? (needsQ.data ? needsCount(needsQ.data) : undefined);
+  const reviewQ = useReviewNeeds({ enabled: needsProp === undefined });
+  // the Home entry's number is the Review's today count (once it loads), so it never differs from the Review entry
+  const needs = needsProp ?? needsYouCount(reviewQ.rows, needsQ.data ? needsCount(needsQ.data) : undefined);
+  const review = needsProp ?? (reviewQ.rows ? reviewCount(reviewQ.rows) : undefined);
   const collapsed = collapsedProp ?? shell?.sidebarCollapsed ?? false;
   const toggle = shell?.toggleSidebar;
   const persona = usePersona();
@@ -357,7 +364,7 @@ export function Sidebar({ collapsed: collapsedProp, today: todayProp, health: he
           <div key={g.id} role="group" aria-label={g.label ?? 'Main'} className={cn('flex flex-col', collapsed ? 'items-center gap-1' : 'gap-0.5', g.label && (collapsed ? 'mt-2 border-t border-line pt-3' : 'mt-3'))}>
             {g.label && !collapsed ? <span className="px-2.5 pt-1 pb-1 text-caption text-faint">{g.label}</span> : null}
             {g.items.map((it) => (
-              <SidebarLink key={it.href} item={it} active={isNavActive(it, pathname)} count={navCount(today, it.count, needs)} attn={navAttn(today, it.count)} href={navHref(today, it)} collapsed={collapsed} />
+              <SidebarLink key={it.href} item={it} active={isNavActive(it, pathname)} count={navCount(today, it.count, needs, review)} attn={navAttn(today, it.count)} href={navHref(today, it)} collapsed={collapsed} />
             ))}
           </div>
         ))}

@@ -214,6 +214,48 @@ describe('the DC suggestion rule', () => {
   });
 });
 
+describe('an opp I added from Org62 myself is proposed as a DC (dc.ts `added`)', () => {
+  const added = { at: '2026-12-01T18:35:00.000Z', label: 'Acme - Data Strategy Alignment' };
+  const thin = totals({ gil: { hoursLogged: 0.5, externalMeetings: 1, credit: 1 } }); // one meeting, half an hour: no other reason holds
+
+  it('without the add, thin evidence suggests nothing; with it, the suggestion is there, unticked, and says why', () => {
+    expect(planDcSuggestions(base({ opps: [opp({ id: 'gil' })], totals: thin })).upserts).toEqual([]);
+    const [u] = planDcSuggestions(base({ opps: [opp({ id: 'gil', addedByMe: added })], totals: thin, quarterStart: '2026-11-01' })).upserts;
+    expect(u).toMatchObject({ oppId: 'gil', state: 'new', preTicked: false, splitPercent: 100 });
+    expect(u!.reasons.map((r) => r.code)).toEqual(['added']);
+    expect(u!.reasons[0]!.text).toBe('You added it from Org62 and linked “Acme - Data Strategy Alignment”');
+  });
+
+  it('with no engagement at all, and no label, it still reads plainly', () => {
+    const [u] = planDcSuggestions(base({ opps: [opp({ id: 'gil', addedByMe: { at: added.at, label: null } })] })).upserts;
+    expect(u!.reasons).toEqual([{ code: 'added', text: 'You added it from Org62' }]);
+  });
+
+  it('is never pre-ticked on its own, and sits beside the other reasons when they hold too', () => {
+    const [u] = planDcSuggestions(base({ opps: [opp({ id: 'gil', isMine: true, addedByMe: added })], totals: totals({ gil: { hoursLogged: 2, credit: 2 } }) })).upserts;
+    expect(u!.reasons.map((r) => r.code)).toEqual(['team', 'hours', 'added']);
+    expect(u!.preTicked).toBe(true); // team and hours do that; the add alone does not
+  });
+
+  it('an add from before this quarter is no longer a reason', () => {
+    const old = { at: '2026-08-04T18:00:00.000Z', label: null };
+    expect(planDcSuggestions(base({ opps: [opp({ id: 'gil', addedByMe: old })], quarterStart: '2026-11-01' })).upserts).toEqual([]);
+  });
+
+  it('keeps every gate: closed, small, a product that does not count, a DC or a live request of mine', () => {
+    const o = (x: Partial<DcCandidateOpp>) => opp({ id: 'gil', addedByMe: added, ...x });
+    for (const x of [{ isOpen: false }, { amount: 5_000 }, { name: 'ACME Platform renewal' }, { myDc: true }, { requested: true }]) {
+      expect(planDcSuggestions(base({ opps: [o(x)] })).upserts.filter((u) => u.state === 'new'), JSON.stringify(x)).toEqual([]);
+    }
+  });
+
+  it('a rejected suggestion stays rejected: adding the opp again is not a material change', () => {
+    const [first] = planDcSuggestions(base({ opps: [opp({ id: 'gil', addedByMe: added })] })).upserts;
+    const rejected = decideDc(first!, 'reject', { hours: 0, onTeam: false });
+    expect(planDcSuggestions(base({ opps: [opp({ id: 'gil', addedByMe: added })], existing: [rejected] })).upserts).toEqual([]);
+  });
+});
+
 describe('the rundown of opps when unsure', () => {
   it('lists the candidates and every open opp on their accounts, with my last 4 weeks on each', () => {
     const rd = oppRundown(

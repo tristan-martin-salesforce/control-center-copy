@@ -8,6 +8,7 @@
  * stalled-continuation retry kept the scope pending for another 30 minutes. The runner now corrects such a finish to
  * complete, but only when the agent's own coverage reaches the window end.
  */
+import { soqlOfToolInput, soqlTextOf } from './org62-claudeai';
 import { bareToolName } from './slack-rec';
 
 /** The tool response as text (MCP content blocks, a plain string, or an object). */
@@ -47,11 +48,13 @@ export class Org62PageObserver {
   errored = false;
 
   onToolResult(toolName: string, toolInput: unknown, toolResponse: unknown): void {
-    if (bareToolName(toolName) !== 'soqlQuery') return;
+    // D-107: `soqlQuery {q}` or the claude.ai connector's `dispatch_readonly` GET of the query resource
+    const bare = bareToolName(toolName);
+    if (bare !== 'soqlQuery' && soqlOfToolInput(bare, toolInput) === null) return;
     this.queries += 1;
-    const q = String((toolInput as { q?: unknown } | undefined)?.q ?? '');
+    const q = soqlOfToolInput(bare, toolInput) ?? '';
     const limit = Number(/\bLIMIT\s+(\d+)/i.exec(q)?.[1] ?? NaN);
-    const text = toolResponseText(toolResponse);
+    const text = soqlTextOf(toolResponseText(toolResponse));
     if (/"errorCode"\s*:|MALFORMED_QUERY|INVALID_FIELD|INVALID_TYPE/i.test(text)) {
       this.errored = true;
       return;

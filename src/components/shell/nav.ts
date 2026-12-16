@@ -11,7 +11,7 @@ import type { PersonaFeature } from '@/contract';
 import { allows } from '@/personas/gates';
 import type { ResolvedPersona } from '@/personas/types';
 
-export type NavCountKey = 'needs' | 'today' | 'triage' | 'agentsWaiting' | 'outbox' | 'briefsUnread' | 'adminWaiting' | 'assistantPending';
+export type NavCountKey = 'needs' | 'review' |'today' | 'triage' | 'agentsWaiting' | 'outbox' | 'briefsUnread' | 'adminWaiting' | 'assistantPending';
 
 export interface NavItemDef {
   href: string;
@@ -42,6 +42,8 @@ export const NAV_GROUPS: NavGroupDef[] = [
       { href: '/', label: 'Home', icon: 'home', chord: 'g h', count: 'needs' },
       { href: '/today', label: 'Today', icon: 'event', chord: 'g y', count: 'today' },
       { href: '/triage', label: 'Triage', icon: 'filterList', chord: 'g t', count: 'triage' },
+      // the Daily Review: today's decisions one at a time; its count is the Needs-you queue's, like Home's
+      { href: '/review', label: 'Review', icon: 'task', chord: 'g r', count: 'review' },
       { href: '/outbox', label: 'Outbox', icon: 'send', chord: 'g o', count: 'outbox' },
       // 2026-11-13 audit C8: a quiet count of the cards staged and not applied yet
       { href: '/assistant', label: 'Assistant', icon: 'sparkles', chord: 'g c', count: 'assistantPending' },

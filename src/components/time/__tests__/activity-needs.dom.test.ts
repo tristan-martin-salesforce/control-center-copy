@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { act, createElement as h } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEntry } from '@/contract';
 import { $, $$, cleanup, click, render } from '../../composer/__tests__/dom';
 
@@ -109,6 +109,20 @@ describe('To log ▸ lane 1, Fix or approve (C4)', () => {
   const internal = [entry({ id: 'i1', internal: true, status: 'proposed', taskType: 'Asset Creation' }), entry({ id: 'i2', internal: true, status: 'proposed', taskType: 'Travel' })];
   const mountLane = () =>
     render(h(QueryClientProvider, { client: new QueryClient() }, h(FixLane, { needs: needsYou(rows), internal: { rows: internal }, settle: 0.75, taskTypeRequired: true, taskTypes: ['Demo'], internalActivity: true, onOpen: vi.fn(), tz: 'UTC' })));
+
+  // these tests are about the by-suggestion grouping: the default is by day (the test below)
+  beforeEach(() => localStorage.setItem('cc:time:fix-group-by', 'suggestion'));
+  afterEach(() => localStorage.removeItem('cc:time:fix-group-by'));
+
+  it('by default the lane groups by day, 4 groups open at most, an ended quarter tagged overdue', async () => {
+    localStorage.removeItem('cc:time:fix-group-by');
+    await render(h(QueryClientProvider, { client: new QueryClient() }, h(FixLane, { needs: needsYou(rows), internal: { rows: [] }, settle: 0.75, taskTypeRequired: true, taskTypes: ['Demo'], onOpen: vi.fn(), tz: 'UTC', today: '2027-02-05' })));
+    const groups = $$('[data-fix-group]');
+    expect(groups.every((g) => g.getAttribute('data-fix-group')!.includes('day:'))).toBe(true);
+    expect($$('[data-fix-row]')).toHaveLength(4);
+    expect(groups.length).toBeGreaterThan(4);
+    expect($('[data-fix-group] [data-group-id]')!.getAttribute('aria-label')).toContain('overdue');
+  });
 
   it('a group shows 8 rows, then "Show 2 more in this group"; its rows do not repeat the opp the label names', async () => {
     await mountLane();

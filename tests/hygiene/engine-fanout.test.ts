@@ -32,11 +32,11 @@ const GOAL = 40;
  * in 21-engine-fanout.md). Lower a bound when the count drops; never raise one without saying why in that report.
  */
 const LEAVES: Record<string, { direct: number; total: number }> = {
-  'src/engines/activity/overlap-flags.ts': { direct: 55, total: 140 }, // 50 / 128 (goal not met: components/domain, components/kit barrels; projections)
+  'src/engines/activity/overlap-flags.ts': { direct: 57, total: 144 }, // 50 / 128; +2 the VDP lane's tests (tests/vdp/remove-ae, tests/needs/vdp-review, D-106); +2 the Daily Review's UI tests (tests/review, via components/review + the shell; the also-fixes card, via components/time) (goal not met: components/domain, components/kit barrels; projections)
   'src/engines/priority/hash.ts': { direct: 50, total: 140 }, // 45 / 129 (goal not met: the priority and home tests, db/policy-map)
   'src/engines/resolution/escalation.ts': { direct: GOAL - 1, total: GOAL - 1 }, // 11 / 11
   'src/engines/needs/providers/triage.ts': { direct: GOAL - 1, total: 125 }, // 10 / 110
-  'src/db/queue.ts': { direct: GOAL - 1, total: 145 }, // 36 / 132 (the mock reaches it through health-setup -> ops/doctor-service)
+  'src/db/queue.ts': { direct: GOAL - 1, total: 146 }, // +1 tests/vdp/remove-ae (the mock DataSource); 36 / 132 (the mock reaches it through health-setup -> ops/doctor-service)
 };
 
 const SKIP = new Set(['node_modules', '.next', '.git', '.claude', '.shots']);

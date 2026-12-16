@@ -13,7 +13,9 @@ import { ROUTE_KEYS, routes, type RouteDef, type RouteKey } from '../../src/cont
 export const DANGEROUS = /send|dispatch|apply|credential|cookie|reauth|dry-?run|launch|push/i;
 
 /** Routes that match DANGEROUS but only prepare work for the user's own Apply: allowed to be `stage`, each with why. */
-const STAGE_ONLY: Partial<Record<RouteKey, string>> = {};
+const STAGE_ONLY: Partial<Record<RouteKey, string>> = {
+  applyCorrection: 'Sets the opp on a row and the rows like it (local data, one undoable change set, the same patch a row takes); nothing leaves the app (D-104)',
+};
 // (stageLogBatch and stageForecast prepare Outbox items for the user's own Apply; they are `stage` and do not match the pattern)
 
 /** The routes that must be denied, named outright (the table above is a pattern; this is the floor). */

@@ -1,6 +1,11 @@
 /** Each provider: a fixture → its rows (kind, id, primary verb, the route it runs, what is left out). */
 import { describe, expect, it } from 'vitest';
-import { NeedKind, NeedRow } from '@/contract';
+import { DecideNeedRowRequest, NeedKind, NeedRow, type OppRundown } from '@/contract';
+import { planNeedDecision } from '@/engines/needs/decide';
+import { org62ReviewRows } from '@/engines/needs/providers/org62-review';
+import { activityIdOf, oppIdOfDecision } from '@/components/review/correction-derive';
+import { dayLabel, timeReviewRows } from '@/engines/needs/providers/time-review';
+import { reviewQueue } from '@/engines/needs/review-order';
 import { NEED_PROVIDERS } from '@/engines/needs/registry';
 import type { NeedsContext } from '@/engines/needs/types';
 import { dcSuggestionProvider } from '@/engines/needs/providers/dc';
@@ -228,5 +233,202 @@ describe('use_case_candidate', () => {
     expect(rows.map((r) => r.id)).toEqual(['use_case_candidate:a', 'use_case_candidate:b']);
     expect(primary(rows[0]!).call).toEqual({ route: 'decideUseCaseCandidate', params: { id: 'a' }, body: { decision: 'accept' } });
     expect(primary(rows[1]!)).toMatchObject({ id: 'edit', call: null });
+  });
+});
+
+// ---- Daily Review (D-104) ----
+const NOW = '2026-11-18T17:00:00.000Z';
+describe('time review rows (one per activity row that needs an answer)', () => {
+  const sug = (oppId: string, confidence: number, kind: 'opp' | 'internal' = 'opp') => ({ kind, oppId, oppName: `Opp ${oppId}`, accountName: 'ACME', taskType: null, confidence, reason: `reason ${oppId}`, basis: 'rules', at: null });
+  const e = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    version: 4,
+    status: 'proposed',
+    oppId: null,
+    oppName: null,
+    accountName: 'ACME',
+    accountId: null,
+    meetingType: 'CF',
+    taskType: 'Demo',
+    internal: false,
+    durationH: 1.5,
+    date: '2026-11-17',
+    start: '2026-11-17T17:00:00.000Z',
+    end: '2026-11-17T18:30:00.000Z',
+    description: 'ACME weekly sync',
+    logNote: null,
+    why: 'external meeting, no keyword',
+    issues: ['needs opp'],
+    sources: [{ kind: 'calendar', label: 'Calendar · ACME weekly sync', url: 'https://cal.example/1' }, { kind: 'gemini', label: 'Gemini notes', url: 'https://docs.example/n' }],
+    suggestion: null,
+    suggestions: [],
+    dismissSource: null,
+    canvasDraftId: undefined,
+    ...over,
+  });
+  const run = (entries: unknown[], over: Partial<NeedsContext> = {}) => timeReviewRows(ctxOf({ activity: { entries } as unknown as NeedsContext['activity'], ...over }));
+  const rundown = (opps: Array<Record<string, unknown>>) => ({ entryId: null, needsAsk: true, opps: opps.map((o) => ({ accountId: 'acc1', accountName: 'ACME', oppId: 'x', name: 'x', stage: null, closeDate: null, amount: null, isMine: true, myDc: false, coveredAe: null, meetings4w: 0, slack4w: 0, hours4w: 0, lastTouchAt: null, confidence: 0.4, why: null, ...o })) }) as unknown as OppRundown;
+
+  it('asks which opp, with the duration as read-only context, a clipped note and the engine’s pick as the suggestion', () => {
+    const [r] = run([e('e1', { suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9), sug('o2', 0.5)], logNote: 'Walked the roadmap. '.repeat(20) })]);
+    NeedRow.parse(r);
+    expect(r).toMatchObject({ id: 'time_ready_to_log:e1', question: 'Which opp is the 1.5 h on Tue 17 Nov for?', reviewScope: 'time', estimateSec: 20, suggestion: { label: 'Opp o1', confidence: 'sure' } });
+    expect(r!.suggestion!.why).toContain('Task type follows the opp: Demo · CF');
+    expect(r!.evidence![0]).toMatchObject({ label: 'Duration', detail: '1.5 h on Tue 17 Nov' });
+    expect(r!.evidence!.map((x) => x.kind)).toEqual(['calendar', 'calendar', 'note', 'note']);
+    expect(r!.evidence!.find((x) => x.label === 'Note')!.detail!.length).toBeLessThanOrEqual(160);
+    expect(r!.evidence!.length).toBeLessThanOrEqual(6);
+    expect(r!.verbs.find((v) => v.primary)).toMatchObject({ id: 'accept', call: { route: 'patchActivity', params: { id: 'e1' }, body: { ifVersion: 4, patch: { oppId: 'o1' } } }, undoable: true });
+    expect(r!.choices!.map((c) => c.id)).toEqual(['opp:o2']);
+  });
+
+  it('the Review UI reads the opp and the activity id out of the engine’s own payload (accept, a pick, Internal)', () => {
+    const [r] = run([e('e1', { suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9), sug('o2', 0.5)] })]);
+    expect(activityIdOf(r!)).toBe('e1');
+    expect(oppIdOfDecision(r!)).toBe('o1');
+    expect(oppIdOfDecision(r!, 'opp:o2')).toBe('o2');
+    expect(oppIdOfDecision(r!, 'internal')).toBeNull();
+  });
+
+  it('a customer meeting no single opp settles: the account’s most active open opp, two alternates with last activity', () => {
+    const ru = rundown([
+      { oppId: 'o1', name: 'Quiet renewal', hours4w: 0, lastTouchAt: '2026-10-01T00:00:00.000Z' },
+      { oppId: 'o2', name: 'Busy expansion', hours4w: 6, meetings4w: 3, lastTouchAt: '2026-11-16T00:00:00.000Z' },
+      { oppId: 'o3', name: 'Pilot', hours4w: 2, meetings4w: 1, lastTouchAt: '2026-11-13T00:00:00.000Z' },
+      { oppId: 'o4', name: 'Old', hours4w: 0, lastTouchAt: null },
+    ]);
+    const [r] = run([e('e1', { suggestion: sug('o1', 0.4), suggestions: [sug('o1', 0.4)] })], { rundowns: { e1: ru } });
+    expect(r!.suggestion).toMatchObject({ label: 'Busy expansion' });
+    expect(r!.suggestion!.why).toContain('last activity 2 d ago');
+    // CF: no Internal choice, so up to three alternates are the next opps by activity
+    expect(r!.choices!.map((c) => c.id)).toEqual(['opp:o3', 'opp:o1', 'opp:o4']);
+    expect(r!.choices![0]!.detail).toBe('ACME · last activity 5 d ago');
+    expect(r!.verbs.find((v) => v.primary)!.call!.body).toMatchObject({ patch: { oppId: 'o2' } });
+  });
+
+  it('a non-customer-facing row offers Internal as its third alternate', () => {
+    const ru = rundown([{ oppId: 'o1', name: 'A', hours4w: 3 }, { oppId: 'o2', name: 'B', hours4w: 2 }, { oppId: 'o3', name: 'C', hours4w: 1 }]);
+    const [r] = run([e('e1', { meetingType: 'CR' })], { rundowns: { e1: ru } });
+    expect(r!.choices!.map((c) => c.id)).toEqual(['opp:o2', 'opp:o3', 'internal']);
+    expect(r!.choices![2]).toMatchObject({ verb: 'accept', input: { patch: { internal: true } } });
+  });
+
+  it('picking an alternate is one patchActivity through the same verb (choiceId); an unknown choice is refused', () => {
+    const [r] = run([e('e1', { status: 'needs_input', taskType: 'Demo', suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9), sug('o2', 0.5)] })]);
+    const picked = planNeedDecision(r!, DecideNeedRowRequest.parse({ verb: 'accept', choiceId: 'opp:o2' }));
+    expect(picked).toMatchObject({ ok: true, plan: { route: 'patchActivity', input: { params: { id: 'e1' }, body: { ifVersion: 4, patch: { oppId: 'o2', status: 'approved' } } } } });
+    expect(planNeedDecision(r!, { verb: 'accept', choiceId: 'opp:nope' })).toMatchObject({ ok: false, code: 'validation' });
+    // without a choice the primary verb runs as it always did
+    expect(planNeedDecision(r!, { verb: 'accept' })).toMatchObject({ ok: true, plan: { input: { body: { patch: { oppId: 'o1' } } } } });
+  });
+
+  it('tiers: this week 2, last week 0 (overdue), older 3, and an opp that unlocks a DC 1', () => {
+    const rows = run(
+      [e('now', { date: '2026-11-18', suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9)] }), e('last', { date: '2026-11-12' }), e('old', { date: '2026-10-20' }), e('dc', { date: '2026-10-21', suggestion: sug('oD', 0.9), suggestions: [sug('oD', 0.9)] })],
+      { dc: { enabled: true, suggestions: [{ state: 'new', oppId: 'oD' }] } as unknown as NeedsContext['dc'] },
+    );
+    const tier = Object.fromEntries(rows.map((r) => [r.id.split(':')[1], r.reviewTier]));
+    expect(tier).toEqual({ now: 2, last: 0, old: 3, dc: 1 });
+    expect(reviewQueue(rows, 'time').map((r) => r.id.split(':')[1])).toEqual(['last', 'dc', 'now', 'old']);
+  });
+
+  it('rows of one series and account share a key and say why; a snoozed row, internal work and a persona without logging give none', () => {
+    const series = { kind: 'series', key: 'weekly-sync', label: 'ACME weekly sync' };
+    const rows = run([e('s1', { dismissSource: series, suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9)] }), e('s2', { dismissSource: series, suggestion: sug('o1', 0.9), suggestions: [sug('o1', 0.9)] }), e('x', { internal: true, status: 'proposed' })]);
+    expect(rows.map((r) => [r.id, r.batchKey, r.batchWhy])).toEqual([
+      ['time_ready_to_log:s1', 'time_ready_to_log|ACME|series:weekly-sync|o1', 'same recurring series'],
+      ['time_ready_to_log:s2', 'time_ready_to_log|ACME|series:weekly-sync|o1', 'same recurring series'],
+    ]);
+    const decisions = [{ rule: 'needs:time_ready_to_log', subjectId: 's1', kind: 'snooze', until: '2026-11-30T00:00:00.000Z', reason: null, label: null, baseline: {}, decidedAt: NOW }] as NeedsContext['decisions'];
+    expect(run([e('s1'), e('s2')], { decisions }).map((r) => r.id)).toEqual(['time_ready_to_log:s2']);
+    expect(timeReviewRows(ctxOf({ features: new Set(['vdp']), activity: { entries: [e('s1')] } as unknown as NeedsContext['activity'] }))).toEqual([]);
+  });
+
+  it('a held row that already has its opp asks for approval, and Approve is a patch to Approved', () => {
+    const [r] = run([e('h1', { status: 'needs_input', oppId: 'o9', oppName: 'Held opp', issues: ['check the hours'] })]);
+    NeedRow.parse(r);
+    expect(r).toMatchObject({ question: 'Approve the 1.5 h on Tue 17 Nov for Held opp?', suggestion: { label: 'Held opp' }, choices: [] });
+    expect(r!.verbs.find((v) => v.primary)!.call!.body).toEqual({ ifVersion: 4, patch: { status: 'approved' } });
+  });
+
+  it('dayLabel', () => {
+    expect(dayLabel('2026-11-24')).toBe('Tue 24 Nov');
+  });
+});
+
+
+describe('the Org62 lane of the Daily Review (Phase 2)', () => {
+  const upd = (writeId: string, over: Record<string, unknown> = {}) => ({ writeId, activityEntryId: 'e1', org62EventId: '00U000000000001AAA', label: 'ACME weekly sync', date: '2026-11-17', field: 'Duration__c', fieldLabel: 'Duration', from: '2 h', to: '3 h', summary: 'update · Duration 2 h → 3 h', reason: 're-derived: hands-on 2 h → 3 h', state: 'proposed', createdAt: '2026-11-17T20:00:00.000Z', ...over });
+  const lost = (id: string, over: Record<string, unknown> = {}) => ({
+    id, version: 7, status: 'synced_to_canvas', oppId: 'o1', oppName: 'ACME Data 360', accountName: 'ACME', accountId: null, internal: false, durationH: 1.5, date: '2026-11-12', start: '2026-11-12T17:00:00.000Z', end: '2026-11-12T18:30:00.000Z', loggedAt: null,
+    description: 'ACME workshop', logNote: null, taskType: 'Demo', issues: [NOT_IN_ORG62_FLAG], sources: [{ kind: 'calendar', label: 'Calendar · ACME workshop', url: 'https://cal.example/9' }], ...over,
+  });
+  const missed = (id: string, over: Record<string, unknown> = {}) => ({ id, verdict: 'claim', oppId: 'o5', oppName: 'Globex Agentforce', accountName: 'Globex', amount: 250000, stage: 'Proposal', closeDate: '2026-12-15', evidence: ['D360 product line', 'Activity 3w ago'], otherDcs: [], status: 'new', dismissReason: null, claimedWorkItemId: null, dcRequestId: null, foundAt: '2026-11-16T00:00:00.000Z', ...over });
+  const run = (over: Partial<NeedsContext> = {}) => org62ReviewRows(ctxOf({ eventUpdates: { updates: [upd('w1')] } as unknown as NeedsContext['eventUpdates'], activity: { entries: [lost('r1')] } as unknown as NeedsContext['activity'], missed: { missed: [missed('m1')] } as unknown as NeedsContext['missed'], ...over }));
+
+  it('one row per correction, per row Org62 lacks and per missed opp: contract-valid, scope org62, told apart by reviewKind', () => {
+    const rows = run();
+    valid(rows);
+    expect(rows.map((r) => [r.id, r.kind, r.reviewKind, r.reviewScope])).toEqual([
+      ['time_ready_to_log:update:w1', 'time_ready_to_log', 'event_correction', 'org62'],
+      ['time_ready_to_log:relog:r1', 'time_ready_to_log', 'not_in_org62', 'org62'],
+      ['dc_suggestion:missed:m1', 'dc_suggestion', 'missed_opp', 'org62'],
+    ]);
+    for (const r of rows) {
+      expect(r.verbs.filter((v) => v.primary), r.id).toHaveLength(1);
+      expect(r.question && r.evidence?.length && r.suggestion && r.batchKey && r.estimateSec && r.reviewTier !== undefined, r.id).toBeTruthy();
+      expect(r.evidence!.length).toBeLessThanOrEqual(6);
+    }
+    expect(reviewQueue(rows, 'org62')).toHaveLength(3);
+    expect(reviewQueue(rows, 'time')).toHaveLength(0);
+  });
+
+  it('a correction: Approve and Dismiss are patchEventUpdate on the write id (local; it rides the next canvas)', () => {
+    const r = run().find((x) => x.reviewKind === 'event_correction')!;
+    expect(r.question).toBe('Change duration on "ACME weekly sync" (Tue 17 Nov) in Org62 from 2 h to 3 h?');
+    expect(primary(r).call).toEqual({ route: 'patchEventUpdate', params: { id: 'w1' }, body: { action: 'approve' } });
+    expect(planNeedDecision(r, { verb: 'dismiss' })).toMatchObject({ ok: true, plan: { route: 'patchEventUpdate', input: { body: { action: 'dismiss' } } } });
+    expect(run({ eventUpdates: { updates: [upd('w2', { state: 'approved' }), upd('w3', { state: 'dismissed' })] } as unknown as NeedsContext['eventUpdates'] }).filter((x) => x.reviewKind === 'event_correction')).toEqual([]);
+  });
+
+  it('a row Org62 lacks: Log again and Leave out are resolveActivity with the row version; a deleted Event is the less sure', () => {
+    const rows = run({ activity: { entries: [lost('r1'), lost('r2', { status: 'verify_failed', issues: ['Deleted in Org62'] }), lost('ok', { status: 'logged', issues: [] })] } as unknown as NeedsContext['activity'] }).filter((x) => x.reviewKind === 'not_in_org62');
+    expect(rows.map((r) => r.id)).toEqual(['time_ready_to_log:relog:r1', 'time_ready_to_log:relog:r2']);
+    expect(primary(rows[0]!)).toMatchObject({ id: 'accept', label: 'Log again', undoable: true, call: { route: 'resolveActivity', params: { id: 'r1' }, body: { ifVersion: 7, action: 'log_again' } } });
+    expect(planNeedDecision(rows[0]!, { verb: 'dismiss' })).toMatchObject({ ok: true, plan: { route: 'resolveActivity', input: { body: { ifVersion: 7, action: 'leave_out' } } } });
+    expect(rows.map((r) => r.suggestion!.confidence)).toEqual(['likely', 'unsure']);
+  });
+
+  it('a missed opp: Claim is claimMissed; Dismiss takes a reason from its alternates; an ambiguous one asks to check first', () => {
+    const [r, c] = run({ missed: { missed: [missed('m1'), missed('m2', { verdict: 'check' }), missed('m3', { status: 'dismissed' })] } as unknown as NeedsContext['missed'] }).filter((x) => x.reviewKind === 'missed_opp');
+    expect(primary(r!)).toMatchObject({ id: 'claim', undoable: true, call: { route: 'claimMissed', params: { id: 'm1' }, body: {} } });
+    expect(r).toMatchObject({ reviewTier: 1, question: 'Claim a DC on Globex Agentforce (Globex)?' });
+    const small = r!.choices!.find((x) => x.id === 'dismiss:small')!;
+    expect(planNeedDecision(r!, { verb: 'dismiss', choiceId: small.id })).toMatchObject({ ok: true, plan: { route: 'dismissMissed', input: { params: { id: 'm1' }, body: { reason: 'Too small to claim' } } } });
+    expect(planNeedDecision(r!, { verb: 'dismiss' })).toMatchObject({ plan: { input: { body: { reason: 'Not my deal' } } } });
+    expect(primary(c!).id).toBe('dismiss');
+    expect(c).toMatchObject({ reviewTier: 2, suggestion: { label: 'Check first', confidence: 'unsure' } });
+  });
+
+  it('Later hides a row (the same snooze as every row); a persona without logging or DCs gets none of that lane', () => {
+    const decisions = [{ rule: 'needs:time_ready_to_log', subjectId: 'relog:r1', kind: 'snooze', until: '2026-11-30T00:00:00.000Z', reason: null, label: null, baseline: {}, decidedAt: NOW }] as NeedsContext['decisions'];
+    expect(run({ decisions }).map((r) => r.id)).not.toContain('time_ready_to_log:relog:r1');
+    expect(run().find((r) => r.reviewKind === 'not_in_org62')!.verbs.find((v) => v.id === 'snooze')!.call!.body).toMatchObject({ rule: 'needs:time_ready_to_log', subjectIds: ['relog:r1'], kind: 'snooze' });
+    expect(run({ features: new Set(['vdp']) })).toEqual([]);
+    expect(run({ features: new Set(['activityLogging']) }).map((r) => r.reviewKind)).toEqual(['event_correction', 'not_in_org62']);
+    expect(org62ReviewRows(ctxOf())).toEqual([]);
+  });
+
+  it('the standing queue never carries them (they are rows of a review only)', () => {
+    for (const p of NEED_PROVIDERS) expect(p.run(ctxOf({ eventUpdates: { updates: [upd('w1')] } as unknown as NeedsContext['eventUpdates'], missed: { missed: [missed('m1')] } as unknown as NeedsContext['missed'] })).filter((r) => r.reviewKind), p.kind).toEqual([]);
+  });
+
+  it('time rows without a series batch by the meeting’s attendee domain', () => {
+    const base = { id: 'a', version: 1, status: 'proposed', oppId: null, oppName: null, accountName: 'ACME', accountId: null, meetingType: 'CF', taskType: 'Demo', internal: false, durationH: 1, date: '2026-11-17', start: '2026-11-17T17:00:00.000Z', end: '2026-11-17T18:00:00.000Z', description: 'ACME sync', logNote: null, why: null, issues: ['needs opp'], sources: [], suggestion: null, suggestions: [], dismissSource: null, canvasDraftId: undefined, attendeeDomains: ['acme.example'] };
+    const rows = timeReviewRows(ctxOf({ activity: { entries: [base, { ...base, id: 'b', start: '2026-11-17T19:00:00.000Z' }] } as unknown as NeedsContext['activity'] }));
+    expect(rows.map((r) => [r.batchKey, r.batchWhy])).toEqual([
+      ['time_ready_to_log|ACME|domain:acme.example|none', 'same attendee domain'],
+      ['time_ready_to_log|ACME|domain:acme.example|none', 'same attendee domain'],
+    ]);
   });
 });

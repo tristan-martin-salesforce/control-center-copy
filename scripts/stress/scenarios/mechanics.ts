@@ -17,7 +17,7 @@ import { enqueueJob } from '../../../src/db/queue';
 import { counts, drain, finish, makeWorld, type Scenario, type ScenarioCtx } from './common';
 
 const ALL_DET = ['gmail', 'calendar', 'gemini_notes', 'drive', 'trainings', 'claude_sessions'] as const;
-const CH4 = ['C06GULUG03E', 'C0AJZN908CX', 'C08S7QGGYLT', 'C0CAUAZUZNE'];
+const CH4 = ['C0MECH0001', 'C0MECH0003', 'C0MECH0002', 'C0MECH0004'];
 const at = (d: string, hm: string) => localToUtc(d, hm).toISOString();
 const check = (name: string, ok: boolean, detail: string): InvariantResult => ({ name, ok, detail });
 
@@ -65,7 +65,7 @@ export const MECHANICS: Record<string, Scenario> = {
         },
       });
       const after = await cursors(w);
-      const extra = await catchUpChecks(w, resumeAt, ['slack:inbox', 'gmail:inbox', 'slack:channel:C06GULUG03E']);
+      const extra = await catchUpChecks(w, resumeAt, ['slack:inbox', 'gmail:inbox', 'slack:channel:C0MECH0001']);
       extra.push(check('C1 catch-up set at resume and released by 09:00', catching[0] === true && catching[catching.length - 1] === false, `first=${catching[0]} last=${catching[catching.length - 1]} steps=${catching.length}; still catching up: ${catchingScopes.join(', ') || 'none'}`));
       const slackPct = progress.map((p) => p.slack).filter((v): v is number => v !== undefined);
       extra.push(check('C2 catch-up progress reported and rising while catching up (Slack %)', slackPct.length > 1 && slackPct[slackPct.length - 1]! >= slackPct[0]!, `samples=${slackPct.join(',')}`));
@@ -161,7 +161,7 @@ export const MECHANICS: Record<string, Scenario> = {
   overlap: {
     description: 'Claude sessions file-watch vs poll, a manual /rescan during catch-up, and reconcile during catch-up (scripted)',
     async run(ctx) {
-      const w = await makeWorld(ctx, { scenario: 'overlap', start: at('2026-11-02', '08:00'), sources: ['slack', 'gmail', 'claude_sessions'], runner: 'scripted', channels: ['C06GULUG03E'] });
+      const w = await makeWorld(ctx, { scenario: 'overlap', start: at('2026-11-02', '08:00'), sources: ['slack', 'gmail', 'claude_sessions'], runner: 'scripted', channels: ['C0MECH0001'] });
       const mon = new CursorMonitor();
       await w.boot();
       await w.runUntil(at('2026-11-02', '08:30'), { onStep: async (x) => mon.observe(x.handle.db) });
@@ -248,7 +248,7 @@ export const MECHANICS: Record<string, Scenario> = {
         start: at('2026-10-21', '08:00'),
         sources: ['slack', 'gmail', 'calendar'],
         runner: 'scripted',
-        channels: ['C06GULUG03E'],
+        channels: ['C0MECH0001'],
         faults: {
           slack: [
             { kind: 'rate_limit', p: 0.15, during: { from: t('2026-10-21', '08:00'), to: t('2026-10-21', '12:00') } },
@@ -390,11 +390,11 @@ export const MECHANICS: Record<string, Scenario> = {
 
 async function killScenario(ctx: ScenarioCtx, name: string, kills: Array<{ sig: 'SIGKILL' | 'SIGTERM' }>) {
   // Seed: a short session on Friday so Monday is a catch-up (the clock only moves forward, so start on Friday).
-  const w = await makeWorld(ctx, { scenario: name, start: at('2026-10-23', '16:00'), sources: ['slack', 'gmail'], runner: 'scripted', channels: ['C06GULUG03E'] });
+  const w = await makeWorld(ctx, { scenario: name, start: at('2026-10-23', '16:00'), sources: ['slack', 'gmail'], runner: 'scripted', channels: ['C0MECH0001'] });
   const mon = new CursorMonitor();
   const cfgFile = path.join(privDir('state', name), 'child.json');
   const spawnChild = (stallMs: number): ChildProcess => {
-    writePriv(cfgFile, JSON.stringify({ scenario: name, db: { name: w.dbName, url: w.dbUrl }, sources: ['slack', 'gmail'], runner: 'scripted', channels: ['C06GULUG03E'], stallMs }));
+    writePriv(cfgFile, JSON.stringify({ scenario: name, db: { name: w.dbName, url: w.dbUrl }, sources: ['slack', 'gmail'], runner: 'scripted', channels: ['C0MECH0001'], stallMs }));
     const c = spawn(process.execPath, ['--import', 'tsx', path.resolve('scripts/stress/driver/child.ts'), cfgFile], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CC_NOTIFY: '0' } });
     c.stdout!.on('data', (d) => ctx.log(`[child ${c.pid}] ${String(d).trim().slice(0, 200)}`));
     c.stderr!.on('data', (d) => ctx.log(`[child ${c.pid} err] ${String(d).trim().slice(0, 300)}`));

@@ -38,7 +38,7 @@ export interface RuleKey {
 const lc = (s: string) => s.trim().toLowerCase();
 
 /** External = not internal, partner or ignored. */
-export function externalDomainsOf(sig: Pick<Signal, 'domains' | 'emails'>, w: Pick<World, 'internalDomains' | 'partnerDomains' | 'ignoreDomains'>): string[] {
+export function externalDomainsOf(sig: Pick<Signal, 'domains' | 'emails'>, w: Partial<Pick<World, 'internalDomains' | 'partnerDomains' | 'ignoreDomains'>>): string[] {
   const skip = new Set([...(w.internalDomains ?? []), ...(w.partnerDomains ?? []), ...(w.ignoreDomains ?? [])].map(normDomain));
   const all = [...(sig.domains ?? []), ...(sig.emails ?? []).map((e) => domainOfEmail(e)).filter((d): d is string => !!d)].map(normDomain);
   return [...new Set(all)].filter((d) => d && !skip.has(d)).sort();
@@ -168,31 +168,36 @@ export function planLearning(i: LearnInput, existing: readonly LearnedRule[], no
     touched.add(`${k.kind}|${lc(k.pattern)}`);
     out.push({ before: null, after: { id: newId(k), kind: k.kind, pattern: k.pattern, accountId, oppId: target.internal ? null : opp, internal: !!target.internal, hits: 1, misses: 0, lastUsedAt: now, enabled: true, source: 'user_correction' }, effect: 'new' });
   };
+  // D-104 (Phase 2): one answer teaches the broadest rule that is true of the row: its recurring series; else its channel
+  // or repo; else its account + attendee domain (the domain rule names the opp too: it is how "the same opp, again"
+  // is learned; a second opp of the account generalizes it back to the account). A title word is the last resort.
   const primary = keys.find((k) => k.kind === 'series') ?? keys.find((k) => k.kind === 'channel') ?? keys.find((k) => k.kind === 'repo');
   if (primary) add(primary, primary.kind === 'repo' ? null : target.oppId);
   if (target.internal) return out;
   const domains = keys.filter((k) => k.kind === 'domain').slice(0, 2);
-  for (const k of domains) add(k, null);
+  for (const k of domains) add(k, primary ? null : target.oppId);
   if (!domains.length) for (const k of keys.filter((x) => x.kind === 'person').slice(0, 2)) add(k, null);
-  // a distinctive word the text and the opp's name share, when the account has several open opps (it tells them apart)
+  const learnedKey = out.some((c) => c.effect === 'new' || c.effect === 'strengthened' || c.effect === 'generalized' || c.effect === 'replaced');
+  if (learnedKey) return out;
+  // no series, channel, repo, domain or contact to key on: a distinctive word the text and the opp's name share when the
+  // account has several open opps (it tells them apart), else the text's most telling word, so the correction is never
+  // lost ("Hooli onsite" -> the opp you picked); the account's own name word only as a last resort
+  const own = accountWords(i.world.accounts.find((a) => a.id === accountId)?.name);
   if (target.oppId && accountId) {
     const opp = i.world.opps.find((o) => o.id === target.oppId);
     const siblings = i.world.opps.filter((o) => o.accountId === accountId && o.isOpen && o.id !== target.oppId);
     if (opp && siblings.length) {
-      const skip = accountWords(i.world.accounts.find((a) => a.id === accountId)?.name);
-      const inName = new Set(dealWords(opp.name, skip));
-      const word = dealWords(i.signal.text, skip).find((t) => inName.has(t) && !siblings.some((s) => dealWords(s.name).includes(t)));
-      if (word) add({ kind: 'keyword', pattern: word }, target.oppId);
+      const inName = new Set(dealWords(opp.name, own));
+      const word = dealWords(i.signal.text, own).find((t) => inName.has(t) && !siblings.some((s) => dealWords(s.name).includes(t)));
+      if (word) {
+        add({ kind: 'keyword', pattern: word }, target.oppId);
+        return out;
+      }
     }
   }
-  // nothing else to learn from (no series, channel, repo, domain or contact): the text's most telling word, so the
-  // correction is never lost ("Hooli onsite" → the opp you picked); the account's own name word only as a last resort
-  if (!out.some((c) => c.effect === 'new' || c.effect === 'strengthened' || c.effect === 'generalized' || c.effect === 'replaced')) {
-    const own = accountWords(i.world.accounts.find((a) => a.id === accountId)?.name);
-    const ws = dealWords(i.signal.text);
-    const word = ws.find((w) => !own.has(w) && w.length >= 5) ?? ws.find((w) => !own.has(w)) ?? ws[0];
-    if (word) add({ kind: 'keyword', pattern: word }, target.oppId);
-  }
+  const ws = dealWords(i.signal.text);
+  const word = ws.find((w) => !own.has(w) && w.length >= 5) ?? ws.find((w) => !own.has(w)) ?? ws[0];
+  if (word) add({ kind: 'keyword', pattern: word }, target.oppId);
   return out;
 }
 

@@ -559,7 +559,7 @@ export function computeVdpGaps(input: GapInput): GapResult {
         gaps.push(wrong({ id: `${v.slug}:wrong_opp_link:gone:${k}`, code: 'wrong_opp_link', title: 'Remove a deleted opportunity', why: `${x} is no longer in Org62 (deleted there)`, opportunityId: null, fix: blockedBy(caps, app({ op: 'update_vdp_header', field: 'remove_opportunity_ids', suggested: [x], known: true, unsupported: unless(caps.removeOpportunities, 'update_vdp_header.remove_opportunity_ids') })) }));
       }
 
-      // ---- people: fill only an empty role (set_vdp_owners sends the role's full list; never changes who is there)
+      // ---- people: fill an empty role, or add the forecast's AE to the live list (set_vdp_owners sends the role's full list; the app never suggests removing anyone: Remove AE is your click, D-106)
       if (!v.aes.length) {
         // the AEs of the engaged opps it links and of the ones it is about to get, then of its other linked opps
         const adding = (addToVdp.get(v.slug) ?? []).map((g) => oppById.get(g.opportunityId ?? '')).filter((o): o is GapOpp => !!o);

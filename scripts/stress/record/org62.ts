@@ -8,6 +8,9 @@
  */
 import path from 'node:path';
 
+import { org62Transport } from '../../../src/llm/org62-claudeai';
+import { org62Soql } from '../../../src/llm/org62-soql';
+import { loadSkill } from '../../../src/llm/skill-loader';
 import { responseText } from '../lib/agent';
 import { callKey, execReadCalls } from '../lib/exec-calls';
 import { privDir, writePriv } from '../lib/paths';
@@ -33,16 +36,30 @@ export const ORG62_TIME_FIELDS: Record<string, string[]> = {
   OpportunityLineItem: ['SystemModstamp'],
 };
 
+/**
+ * One read-only SOQL read. Default (D-107): the claude.ai connector "Salesforce - Beta" (`dispatch_readonly`) through
+ * `org62Soql`, signed in at CC_ORG62_CLAUDE_DIR (the dedicated config dir); `CC_ORG62_TRANSPORT=mcp`: the hosted
+ * `Org62-Sobject-Read` server's `soqlQuery`.
+ */
+async function readSoql(q: string, scenario: string, what: string): Promise<string> {
+  if (org62Transport() === 'claudeai') {
+    const r = await org62Soql(q, { skill: loadSkill('skills/read-lookup.md'), timeoutMs: 90_000 });
+    if (r.text === null) throw new Error(`org62 query not executed (${what}): ${r.code}`);
+    return r.text;
+  }
+  const res = await execReadCalls('org62', [{ tool: TOOL, args: { q } }], { scenario, batch: 1, log });
+  const c = res.get(callKey(TOOL, { q }));
+  if (!c) throw new Error(`org62 query not executed (${what})`);
+  return responseText(c.response);
+}
+
 async function pagedQuery(object: string, where: string, scenario: string): Promise<Row[]> {
   const rows: Row[] = [];
   let lastId = '';
   for (let page = 0; page < 80; page++) {
     if (page === 79) log(`${object}: page cap hit, superset may be truncated`);
     const q = `SELECT ${ORG62_FIELDS[object]!.join(', ')} FROM ${object} WHERE ${where}${lastId ? ` AND Id > '${lastId}'` : ''} ORDER BY Id LIMIT 50`;
-    const res = await execReadCalls('org62', [{ tool: TOOL, args: { q } }], { scenario, batch: 1, log });
-    const c = res.get(callKey(TOOL, { q }));
-    if (!c) throw new Error(`org62 query not executed (${object} page ${page})`);
-    const text = responseText(c.response);
+    const text = await readSoql(q, scenario, `${object} page ${page}`);
     let body: { records?: Row[]; done?: boolean };
     try {
       body = JSON.parse(text) as { records?: Row[] };

@@ -22,6 +22,10 @@ import { firstScanView } from '@/components/shell/first-scan';
 import { personaOf } from '@/personas';
 import { probeSources, SourceProbe, simulatedSources } from '@/server/onboarding/sources';
 
+// D-107: this file exercises the `Org62-Sobject-Read` fallback transport; the default (the claude.ai connector) is
+// covered by tests/llm/org62-claudeai.test.ts.
+process.env.CC_ORG62_TRANSPORT = 'mcp';
+
 const NOW = new Date('2026-11-06T15:00:00.000Z');
 const packs = rolePacks(NOW);
 const YOU = {

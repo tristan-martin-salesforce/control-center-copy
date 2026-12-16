@@ -26,8 +26,8 @@ export class MockNeeds {
   }
 
   // ---- The Needs-you queue (01 R1, D-86; db/needs.ts): a composition over the methods above ----------------
-  async listNeeds(_i: I<'listNeeds'>): Promise<Res<'listNeeds'>> {
-    return listNeedsVia(this.ctx.ds, this.ctx.now());
+  async listNeeds(i: I<'listNeeds'>): Promise<Res<'listNeeds'>> {
+    return listNeedsVia(this.ctx.ds, this.ctx.now(), i?.query);
   }
 
   async decideNeedRow(i: I<'decideNeedRow'>): Promise<Res<'decideNeedRow'>> {

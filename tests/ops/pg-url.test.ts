@@ -2,7 +2,7 @@
  * D-98: which database the app uses. resolveDatabaseUrl's order (environment → env file → the bundled socket), the
  * socket URL itself (a space in "Application Support"), and the twins in src/ and scripts/ that must agree.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
@@ -104,6 +104,18 @@ describe('the socket path', () => {
     expect(mjs.socketTooLong('/Users/someone/Library/Application Support/command-center/pg/run')).toBe(false);
     expect(mjs.socketTooLong(`/Users/${'x'.repeat(40)}/Library/Application Support/command-center/pg/run`)).toBe(true);
     expect(mjs.initCluster({ env: { CC_STATE_DIR: state, CC_PG_SOCKET_DIR: join(state, 'y'.repeat(120)) } })).toMatchObject({ ok: false, state: 'socket_too_long' });
+  });
+
+  it('initdb uses en_US.UTF-8, so search tokenizes like the Homebrew cluster it replaces (not C)', () => {
+    const bin = join(state, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'initdb'), '');
+    const calls: string[][] = [];
+    const run = ((_cmd: string, args: string[]) => (calls.push(args), { code: 1, stdout: '', stderr: 'stop here' })) as unknown as typeof mjs.runTool;
+    mjs.initCluster({ env: { CC_STATE_DIR: state }, bin, run });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('--locale=en_US.UTF-8');
+    expect(calls[0]).not.toContain('--locale=C');
   });
 
   it('run-service waits on the socket for the bundled URL and on TCP for Homebrew', async () => {

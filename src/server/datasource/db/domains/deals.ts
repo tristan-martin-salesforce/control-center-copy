@@ -185,6 +185,8 @@ export class DbDeals {
         const a = await this.putOrg62Opp(w, rec);
         added.push({ oppId: a.id, org62OpportunityId: rec.org62Id, name: rec.name, accountName: a.accountName });
       }
+      // a deliberate add is a reason to propose a DC on it (engines/attribution/dc.ts `added`)
+      await this.ctx.ds.attribution.noteAddedOpps(w, added.map((a) => ({ oppId: a.oppId })));
     });
     this.ctx.bus.publishTables(['opportunities', 'accounts'], added.map((a) => a.oppId), 'deals.add_org62_opps');
     return { entity: { added, tracked, missing }, auditId: r.undoable ? r.auditId : null };

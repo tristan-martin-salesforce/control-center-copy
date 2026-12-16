@@ -14,10 +14,10 @@ import { ledgerHash, type CallMeasurement } from '@/db/ledger';
 import { defaultClaudeExecutable, defaultScannerCwd } from '@/llm/env';
 import { classifyError, errorText } from '@/llm/errors';
 import { estimateCallCostUsd, longPromptThresholdOf, SCANNER_MODEL } from '@/llm/models';
+import { org62ChildEnv, SF_BETA_DENIED, SF_BETA_PREFIX } from '@/llm/org62-claudeai';
 import { addUsage, RequestMeter, usageFromBlock, usageFromModelUsage, type UsageTotals } from '@/llm/usage';
 import type { LoadedSkill } from '@/llm/skill-loader';
 import type { QueryFn } from '@/llm/skill-runner';
-import { isRealTool } from '@/llm/skill-runner';
 
 export interface OneCallResult {
   /** The tool's own output (null when the call did not happen or failed). */
@@ -69,6 +69,13 @@ export interface OneCallInput {
   queryFn?: QueryFn;
   gateway?: GatewayConfig;
   timeoutMs?: number;
+  /**
+   * D-107: run against the user's claude.ai login in a dedicated config dir (the "Salesforce - Beta" connector loads
+   * from the account, so there is no `mcpServers` and no strict MCP config). The child env is an allowlist
+   * (org62ChildEnv), no gateway env, no apiKeyHelper; the hook still denies every tool but `fullTool`
+   * (ToolSearch excepted: it only loads the tool's schema), so another connector's tool can never run.
+   */
+  claudeAi?: { configDir: string; env?: Record<string, string | undefined> };
 }
 
 /** The text of an MCP tool result, whatever wrapper it arrives in (string, content blocks, `{content}`). */
@@ -87,10 +94,15 @@ export function toolText(resp: unknown): string {
 export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
   const skill = c.skill;
   const model = typeof skill.frontmatter.model === 'string' ? skill.frontmatter.model : SCANNER_MODEL;
-  const maxTurns = typeof skill.frontmatter.max_turns === 'number' ? skill.frontmatter.max_turns : 2;
+  const maxTurns = Math.max(typeof skill.frontmatter.max_turns === 'number' ? skill.frontmatter.max_turns : 2, c.claudeAi ? 5 : 0);
   const cap = typeof skill.frontmatter.budget_usd_per_run === 'number' ? skill.frontmatter.budget_usd_per_run : 0.03;
   const base: OneCallResult = { text: null, code: '', message: '', costUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, model, started: false, called: false };
   const full = c.fullTool;
+  /**
+   * Any tool but the one call (and, in claude.ai mode, ToolSearch): deny by default, so a name that is neither an `mcp__`
+   * tool nor a known built-in (a slip, a new CLI tool) fails the run as `disallowed_tool` too, not as `no_result`.
+   */
+  const isOther = (name: string) => name !== full && !(c.claudeAi && name === 'ToolSearch');
   const ac = new AbortController();
   let failure: { code: string; message: string } | null = null;
   const fail = (code: string, message: string) => {
@@ -105,8 +117,10 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
       called = true;
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: c.args } };
     }
+    // claude.ai mode: the model finds the deferred connector tool with ToolSearch (schema only, no data)
+    if (c.claudeAi && input.tool_name === 'ToolSearch') return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } };
     const deny = { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: 'only the one lookup is allowed' };
-    if (isRealTool(input.tool_name) && input.tool_name !== full) {
+    if (isOther(input.tool_name)) {
       fail('disallowed_tool', 'The lookup tried another tool and was stopped.');
       return { continue: false, stopReason: 'disallowed tool', hookSpecificOutput: deny };
     }
@@ -118,21 +132,23 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
     return { continue: false, stopReason: 'lookup captured' };
   };
   const canUseTool: CanUseTool = async (name) => {
+    if (c.claudeAi && name === 'ToolSearch') return { behavior: 'allow' };
     if (name !== full) return { behavior: 'deny', message: 'only the one lookup is allowed', interrupt: true };
     called = true;
     return { behavior: 'allow', updatedInput: c.args };
   };
-  const gateway = c.gateway ?? (c.queryFn ? { env: {} } : claudeGatewayConfig());
+  const gateway = c.claudeAi ? { env: {} } : (c.gateway ?? (c.queryFn ? { env: {} } : claudeGatewayConfig()));
+  const claudeAiEnv = c.claudeAi ? org62ChildEnv(c.claudeAi.configDir, c.claudeAi.env ?? process.env, { extraCa: c.queryFn ? undefined : claudeGatewayConfig().env.NODE_EXTRA_CA_CERTS }) : null;
   const cwd = defaultScannerCwd();
   if (!c.queryFn) fs.mkdirSync(cwd, { recursive: true });
   const options: Options = {
     model,
     effort: 'low',
-    tools: [],
-    mcpServers: c.servers as Record<string, McpServerConfig>,
-    strictMcpConfig: true,
-    allowedTools: c.allowedTools,
-    disallowedTools: c.disallowedTools,
+    tools: c.claudeAi ? ['ToolSearch'] : [],
+    mcpServers: c.claudeAi ? {} : (c.servers as Record<string, McpServerConfig>),
+    strictMcpConfig: !c.claudeAi,
+    allowedTools: c.claudeAi ? [full, 'ToolSearch'] : c.allowedTools,
+    disallowedTools: c.claudeAi ? SF_BETA_DENIED.map((t) => `${SF_BETA_PREFIX}${t}`) : c.disallowedTools,
     permissionMode: 'dontAsk',
     canUseTool,
     hooks: { PreToolUse: [{ hooks: [preToolUse] }], PostToolUse: [{ hooks: [postToolUse] }] },
@@ -143,7 +159,7 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
     maxTurns,
     maxBudgetUsd: cap,
     systemPrompt: skill.body,
-    env: scannerEnv(gateway.env),
+    env: claudeAiEnv ?? scannerEnv(gateway.env),
     ...(gateway.apiKeyHelper ? { settings: { apiKeyHelper: gateway.apiKeyHelper } } : {}),
     cwd,
     pathToClaudeCodeExecutable: defaultClaudeExecutable(),
@@ -151,11 +167,12 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
   };
   const standIn = relayStandIn(c.args);
   const filled = JSON.stringify(standIn) !== JSON.stringify(c.args) ? ` Pass "${STAND_IN}" exactly as written: the app fills in those values.` : '';
-  const prompt = `## Run\nCall \`${full}\` exactly once with these arguments:\n\`\`\`json\n${JSON.stringify(standIn)}\n\`\`\`\n${filled ? `${filled.trim()}\n` : ''}Then reply DONE.`;
+  const prompt = `## Run\nCall \`${full}\` exactly once with these arguments:\n\`\`\`json\n${JSON.stringify(standIn)}\n\`\`\`\n${filled ? `${filled.trim()}\n` : ''}${c.claudeAi ? `If \`${full}\` is not in your tool list yet, load it first with ToolSearch (query \`select:${full}\`).\n` : ''}Then reply DONE.`;
   const watchdog = setTimeout(() => fail('timeout', 'The lookup took too long.'), c.timeoutMs ?? 90_000);
   const usage = new Map<string, number>();
   const meter = new RequestMeter(longPromptThresholdOf);
   let toolCount: number | undefined;
+  const fullUseIds = new Set<string>(); // the tool_use ids of the one call (claude.ai mode matches its result by id)
   const blocks = new Map<string, UsageTotals>(); // D0: the tokens behind each estimate (a lookup that dies before its result)
   let result = { ...base, started: true };
   let resultCost: number | null = null;
@@ -165,8 +182,11 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
       if (msg.type === 'system' && msg.subtype === 'init') {
         toolCount = (msg.tools ?? []).length;
       } else if (msg.type === 'assistant') {
-        const m = msg.message as unknown as { id?: string; model?: string; content?: Array<{ type: string; name?: string }>; usage?: Record<string, number | null> };
-        for (const b of m.content ?? []) if (b.type === 'tool_use' && b.name && b.name !== full && isRealTool(b.name)) fail('disallowed_tool', 'The lookup tried another tool and was stopped.');
+        const m = msg.message as unknown as { id?: string; model?: string; content?: Array<{ type: string; name?: string; id?: string }>; usage?: Record<string, number | null> };
+        for (const b of m.content ?? []) {
+          if (b.type === 'tool_use' && b.name === full && b.id) fullUseIds.add(b.id);
+          if (b.type === 'tool_use' && b.name && isOther(b.name)) fail('disallowed_tool', 'The lookup tried another tool and was stopped.');
+        }
         if (m.usage) {
           const key = m.id ?? `m${usage.size}`;
           usage.set(key, estimateCallCostUsd(m.model ?? model, m.usage));
@@ -176,13 +196,14 @@ export async function runOneToolCall(c: OneCallInput): Promise<OneCallResult> {
         }
       } else if (msg.type === 'user' && captured === null) {
         const content = (msg.message as { content?: unknown }).content;
-        if (Array.isArray(content)) for (const b of content as Array<{ type?: string; content?: unknown }>) if (b.type === 'tool_result') captured ??= toolText(b.content);
+        // claude.ai mode: ToolSearch's own result (a tool reference) is never the lookup; only the result of `full` is
+        if (Array.isArray(content)) for (const b of content as Array<{ type?: string; content?: unknown; tool_use_id?: string }>) if (b.type === 'tool_result' && (!c.claudeAi || (b.tool_use_id && fullUseIds.has(b.tool_use_id)))) captured ??= toolText(b.content);
       } else if (msg.type === 'result') {
         resultCost = msg.total_cost_usd ?? null;
         // D0: cache reads and writes are booked apart from uncached input.
         const u = usageFromModelUsage(msg.modelUsage as Record<string, unknown> | undefined);
         result = { ...result, inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cacheReadTokens: u?.cacheReadTokens ?? 0, cacheWriteTokens: u?.cacheWriteTokens ?? 0 };
-        for (const d of msg.permission_denials ?? []) if (d.tool_name !== full && isRealTool(d.tool_name)) fail('disallowed_tool', 'The lookup tried another tool and was stopped.');
+        for (const d of msg.permission_denials ?? []) if (isOther(d.tool_name)) fail('disallowed_tool', 'The lookup tried another tool and was stopped.');
       }
     }
   } catch (e) {

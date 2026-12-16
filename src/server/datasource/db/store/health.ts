@@ -15,6 +15,7 @@
  *   keeps the projection under `cc.spend` (loadSpend).
  */
 import { vdpRefreshCommand } from '@/contract';
+import { org62SignInCommand, org62Transport } from '@/llm/org62-claudeai';
 import { reauthWithCommand } from '@/server/datasource/reauth-command';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 
@@ -76,9 +77,20 @@ export function errorClassFromDb(code: string): ErrorClass {
   return code === 'config' ? 'bug' : 'transient';
 }
 
+/**
+ * The default re-auth row of a source. Org62 (D-107, D-108): on the default transport nothing reads `Org62-Sobject-Read` any
+ * more, so its sign-in is the claude.ai one in the dedicated config dir, never `claude mcp login`.
+ */
+export function defaultReauth(source: Connector['source']): NonNullable<Connector['reauth']> | null {
+  if (source === 'org62' && org62Transport() === 'claudeai') {
+    return { kind: 'terminal_command', label: 'Re-auth Org62', command: org62SignInCommand(), instructions: 'Signs in to claude.ai for the "Salesforce - Beta" connector, in the Org62 config folder (separate from your usual Claude sign-in)' };
+  }
+  return DEFAULT_REAUTH[source] ?? null;
+}
+
 /** VDP's re-auth row with the configured refresh command (Settings ▸ Sources), else the default. */
 export function reauthOf(source: Connector['source'], configured: Connector['reauth'] | undefined, vdpCommand: string | undefined): Connector['reauth'] {
-  return reauthWithCommand(source, configured ?? DEFAULT_REAUTH[source] ?? null, vdpCommand);
+  return reauthWithCommand(source, configured ?? defaultReauth(source), vdpCommand);
 }
 
 export async function loadConnectors(rc: ReadCtx, opts: { vdpCommand?: string } = {}): Promise<Connector[]> {

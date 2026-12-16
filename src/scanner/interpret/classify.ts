@@ -12,7 +12,7 @@
 import { ledgerHash } from '@/db/ledger';
 import { classifyError, type ErrorClass } from '@/llm/errors';
 
-import { packBatches, replyTokensFor, type BatchBudget } from './batch';
+import { packBatches, replyCapFor, type BatchBudget } from './batch';
 import { renderBatch } from './render';
 import { ACTS, CONFIDENCE_FLOOR, parseClassifierOutput, type Verdict } from './schema';
 import type { ClassifierCall, ClassifierModel, InterpretItem } from './types';
@@ -74,7 +74,7 @@ export const promptTokensEst = (system: string, user: string) => Math.ceil((syst
 async function callOnce(run: ClassifyRun, items: InterpretItem[], pass: 'classify' | 'reclassify', idx: { index: number; total: number }) {
   const user = renderBatch(items, { ...idx, wide: pass === 'reclassify' });
   const t0 = Date.now();
-  const res = await run.model({ model: run.modelId, system: run.system, user, effort: 'low', maxBudgetUsd: run.maxBudgetUsd, cacheBoundary: run.cacheBoundary, maxTokens: replyTokensFor(items.length), ...(run.signal ? { signal: run.signal } : {}) });
+  const res = await run.model({ model: run.modelId, system: run.system, user, effort: 'low', maxBudgetUsd: run.maxBudgetUsd, cacheBoundary: run.cacheBoundary, maxTokens: replyCapFor(items.length), ...(run.signal ? { signal: run.signal } : {}) });
   const parsed = res.ok ? parseClassifierOutput(res.text) : { verdicts: [], invalid: [], malformed: true };
   const call: ClassifierCall = {
     pass,

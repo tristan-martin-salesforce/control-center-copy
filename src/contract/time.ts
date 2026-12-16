@@ -135,6 +135,11 @@ export const ActivityEntry = z.object({
   accountId: Id.nullable().optional(),
   /** Derived on read (D-103 (c)): why the row logs where it does, one factual sentence. */
   groundwork: Groundwork.nullable().optional(),
+  /**
+   * Derived on read (D-104 Phase 2): the external attendee domains of the row's meeting (the invite's, else the engine's
+   * note). Absent: none, or no meeting. The Daily Review batches rows by it.
+   */
+  attendeeDomains: z.array(z.string()).optional(),
 });
 export type ActivityEntry = z.infer<typeof ActivityEntry>;
 
@@ -704,3 +709,34 @@ export type PickOrg62OppRequest = z.infer<typeof PickOrg62OppRequest>;
  */
 export const ResolveActivityRequest = z.object({ ifVersion: Version, action: z.enum(['log_again', 'leave_out']) });
 export type ResolveActivityRequest = z.infer<typeof ResolveActivityRequest>;
+
+// ---------------------------------------------------------------------------
+// D-104 (Phase 2): settled rows on To log, approved in one change
+// ---------------------------------------------------------------------------
+
+/**
+
+ * GET /time/settled: the proposed rows nothing needs to be asked about. `looksRight`: the engine put the row on an opp (or
+ * Internal) and it is not a guess, nothing is flagged, nothing is missing (hours, task type). `internal`: low-value internal evidence (comms, docs,
+ * repo work with no opp), shown by day. Approving them is POST /time/settled/approve.
+ */
+export const SettledRows = z.object({
+  looksRight: z.object({ ids: z.array(Id), count: z.number().int().min(0), hours: z.number().min(0), why: z.string() }),
+  internal: z.object({
+    ids: z.array(Id),
+    count: z.number().int().min(0),
+    hours: z.number().min(0),
+    byDay: z.array(z.object({ day: z.string(), count: z.number().int().min(0), hours: z.number().min(0) })),
+  }),
+});
+export type SettledRows = z.infer<typeof SettledRows>;
+
+/** POST /time/settled/approve: Approved on these settled rows (those still settled), one undoable change set. Local data only. */
+export const ApproveActivitiesRequest = z.object({ ids: z.array(Id).min(1).max(500) });
+export type ApproveActivitiesRequest = z.infer<typeof ApproveActivitiesRequest>;
+
+export const ApproveActivitiesResult = z.object({
+  approved: z.array(Id),
+  skipped: z.array(z.object({ id: z.string(), why: z.string() })),
+});
+export type ApproveActivitiesResult = z.infer<typeof ApproveActivitiesResult>;

@@ -20,11 +20,16 @@ export function fakeQuery(o: FakeOpts, seen: { options?: Options; prompt?: strin
     seen.prompt = prompt;
     const gen = async function* (): AsyncGenerator<SDKMessage> {
       const signal = options.abortController!.signal;
-      const cc = (options.mcpServers as any).cc.instance;
-      const [ct, st] = InMemoryTransport.createLinkedPair();
-      await cc.connect(st);
-      const client = new Client({ name: 'fake-cli', version: '1' });
-      await client.connect(ct);
+      // every in-process server the run declares (`cc`, and the D-108 `Org62-Sobject-Read` soqlQuery server) is connected
+      const clients = new Map<string, Client>();
+      for (const [name, decl] of Object.entries(options.mcpServers as Record<string, any>)) {
+        if (!decl?.instance) continue;
+        const [ct, st] = InMemoryTransport.createLinkedPair();
+        await decl.instance.connect(st);
+        const c = new Client({ name: 'fake-cli', version: '1' });
+        await c.connect(ct);
+        clients.set(name, c);
+      }
       yield { type: 'system', subtype: 'init', mcp_servers: [{ name: 'slack', status: o.mcpStatus ?? 'connected' }, { name: 'cc', status: 'connected' }], tools: [...(options.allowedTools ?? [])] } as any;
       let n = 0;
       for (const step of o.steps) {
@@ -41,9 +46,12 @@ export function fakeQuery(o: FakeOpts, seen: { options?: Options; prompt?: strin
           const out: any = await hook({ hook_event_name: 'PreToolUse', tool_name: step.tool, tool_input: step.input, tool_use_id: `tu_${n}`, session_id: 's', transcript_path: '', cwd: '' } as any, `tu_${n}`, { signal });
           if (out?.hookSpecificOutput?.permissionDecision === 'deny') continue;
         }
-        if (step.tool.startsWith('mcp__cc__')) {
-          const r: any = await client.callTool({ name: step.tool.slice('mcp__cc__'.length), arguments: step.input });
+        const m = /^mcp__(.+?)__(.+)$/.exec(step.tool);
+        const client = m ? clients.get(m[1]!) : undefined;
+        if (m && client) {
+          const r: any = await client.callTool({ name: m[2]!, arguments: step.input });
           seen.toolResults.push(r.content?.[0]?.text ?? '');
+          if (m[1] !== 'cc') yield { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tu_${n}`, content: r.content?.[0]?.text ?? '', ...(r.isError ? { is_error: true } : {}) }] } } as any;
         }
       }
       yield {
@@ -58,7 +66,7 @@ export function fakeQuery(o: FakeOpts, seen: { options?: Options; prompt?: strin
         permission_denials: [],
         ...o.result,
       } as any;
-      await client.close();
+      for (const c of clients.values()) await c.close();
     };
     return gen();
   };

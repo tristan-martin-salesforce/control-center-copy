@@ -47,6 +47,7 @@ export const ROUTE_GATES: Readonly<Partial<Record<RouteKey, Gate>>> = {
   getVdpCoverage: { feature: 'vdp' },
   getVdpDetail: { feature: 'vdp' },
   draftVdpUpdate: { feature: 'vdp' },
+  removeVdpAe: { feature: 'vdp' },
   findVdpAssets: { feature: 'vdp' },
   setVdpCandidate: { feature: 'vdp' },
   getUseCaseSync: { feature: 'vdp' }, // D-67

@@ -17,7 +17,8 @@
  * Values follow vdp-app's MCP input schemas (research 02 §3; lib/mcp/server.ts): priority is one of "3 - High",
  * "2 - Medium", "1 - Low" (plain words are normalized); execution phase, duration unit, track and entitlement are
  * enums; dates are YYYY-MM-DD; Salesforce ids are 15 or 18 characters; a list holds at most 20 ids. An empty value is
- * refused: an item fills or changes a field, it never clears one, and nothing here can delete anything.
+ * refused: an item fills or changes a field, it never clears one, and nothing here can delete anything. D-106: the one
+ * thing a list may do is get shorter: Remove AE sends an AE list that lacks one person (`removedOwners`), never an empty one.
  */
 import { VdpActionInput, type ActionDestination, type OutboxAction, type VdpFieldChange } from '@/contract';
 
@@ -162,7 +163,8 @@ function listOf(v: VdpValue): string[] {
 
 /**
  * A list field, checked: Salesforce ids (at most 20) or owner emails (lowercased). An owner list is the role's full
- * new list (set_vdp_owners replaces, and [] would clear it), so an empty one is refused.
+ * new list (set_vdp_owners replaces, and [] would clear it), so an empty one is refused; a shorter one than the live
+ * list is fine (D-106 Remove AE: `removedOwners` names who it takes off).
  */
 function coerceList(field: string, v: VdpValue): Coerced {
   const label = VDP_FIELD_LABEL[field] ?? field;
@@ -185,6 +187,18 @@ function coerceList(field: string, v: VdpValue): Coerced {
   if (xs.length > VDP_MAX_OPPORTUNITIES) return bad(`${label}: at most ${VDP_MAX_OPPORTUNITIES} opportunities`);
   const wrong = xs.find((x) => !SF_ID.test(x) || !x.startsWith('006'));
   return wrong ? bad(`${label}: ${wrong} is not a 15- or 18-character Org62 opportunity id`) : { ok: true, value: xs };
+}
+
+/**
+ * D-106: the people an owners change takes OFF the VDP: on its `before` list (the live one the item was built on) and
+ * not on its new list. Empty for an add, a fill, and every other field. Pure; the label, the adapter's live check and
+ * read-back, and autopilot's refusal all read it.
+ */
+export function removedOwners(change: { field: string; before?: VdpValue | null; value?: VdpValue | null }): string[] {
+  if (change.field !== 'account_executives' && change.field !== 'technical_architects') return [];
+  const list = (v: VdpValue | null | undefined) => (Array.isArray(v) ? v : typeof v === 'string' && v ? [v] : []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  const after = new Set(list(change.value));
+  return [...new Set(list(change.before))].filter((e) => !after.has(e));
 }
 
 /** The value of one field, checked and normalized for the wire. */

@@ -7,6 +7,7 @@ import { vdpRefreshCommand } from '@/contract';
 import { familyOf, toCatalogCode } from '@/errors/aliases';
 import { gatewayConfigured } from '@/errors/gateway';
 import type { ConnectorHealthProbe, ConnectorId } from '../scanner/types';
+import { org62SignInCommand, org62Transport } from './org62-claudeai';
 import { safeLogText } from './redact';
 
 export type ErrorClass = NonNullable<ConnectorHealthProbe['errorClass']>;
@@ -115,6 +116,10 @@ export function reauthFor(connector: ConnectorId, c: Classification, o: { gatewa
     // the key the CLI was refused is the company gateway's only when one is configured; else it is Claude Code's own
     if (!(o.gatewayConfigured ?? gatewayConfigured())) return CLAUDE_LOGIN_REAUTH;
     return { kind: 'terminal_command', command: 'devbar auth login', instructions: 'Sign in to devbar; all LLM stages pause until it is fixed.' };
+  }
+  // D-108: Org62 is read over claude.ai on the default transport, so its sign-in is that one, not `claude mcp login`
+  if (connector === 'org62' && org62Transport() === 'claudeai') {
+    return { kind: 'terminal_command', command: org62SignInCommand(), instructions: 'Sign in to claude.ai for Org62 (its own config folder): run this in Terminal, finish in the browser.' };
   }
   const server = MCP_SERVER_NAME[connector];
   if (server) {

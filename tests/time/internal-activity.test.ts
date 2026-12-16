@@ -23,6 +23,7 @@ import { newEntry } from '@/engines/activity/entry';
 import { SE_TASK_TYPES } from '@/engines/activity/taxonomy';
 import { eventRow, renderWorkOrder } from '@/engines/activity/slackbot';
 import { loggingProfile } from '@/engines/activity/persona';
+import { settledRows } from '@/engines/activity/settled';
 import { internalPatch, isInternalEntry, restoredStatus } from '@/lib/time-internal';
 import { personaOf } from '@/personas';
 import { planWeek, type FixedEntry, type WeekEvent, type WeekInput, type WeekSession } from '@/projections/activity';
@@ -638,5 +639,53 @@ describe('Home queue row (R3-8): its parts are the To log lanes at scale 7', () 
     const [row] = timeReadyProvider.run({ ...ctx, canvases: canvases ?? [] });
     expect(row!.title).toBe(queue.title);
     expect(row!.why).toBe(want.join(' · '));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// D-104 Phase 2: To log's settled rows (engines/activity/settled.ts)
+
+describe('settledRows: the proposals nothing needs to be asked about', () => {
+  const NOW = Date.parse('2026-11-18T20:00:00.000Z');
+  const input = (rows: ActivityEntry[], over: Record<string, unknown> = {}) => ({ rows, nowMs: NOW, utcOffsetMinutes: -480, taskTypeRequired: true, ...over });
+  const meeting = (id: string, o: Partial<ActivityEntry> = {}) => entry({ id, internal: false, oppId: 'o1', oppName: 'Opp', accountName: 'ACME', meetingType: 'CF', taskType: 'Demo', confidence: 'likely', dismissSource: null, sources: [{ kind: 'calendar', label: 'Calendar · sync' }], date: '2026-11-17', start: '2026-11-17T17:00:00.000Z', end: '2026-11-17T18:00:00.000Z', ...o });
+  const evidence = (id: string, o: Partial<ActivityEntry> = {}) => entry({ id, durationH: 0.5, sources: [{ kind: 'slack', label: 'Slack · #team' }], dismissSource: null, date: '2026-11-17', start: '2026-11-17T19:00:00.000Z', end: '2026-11-17T19:30:00.000Z', ...o });
+
+  it('looks right: a proposed row the engine put on an opp, not a guess, nothing flagged (a CF note only informs); internal evidence apart, by day', () => {
+    const s = settledRows(input([
+      meeting('m1', { issues: ['CF forced: external attendee (a.example); Demo -> Customer Presentation'] }),
+      meeting('m2', { durationH: 2 }),
+      evidence('e1'),
+      evidence('e2', { date: '2026-11-16', start: '2026-11-16T19:00:00.000Z', end: '2026-11-16T19:30:00.000Z', durationH: 0.25 }),
+      evidence('e3'),
+    ]));
+    expect(s.looksRight).toMatchObject({ ids: ['m1', 'm2'], count: 2, hours: 3.5 });
+    expect(s.looksRight.why).toBeTruthy();
+    expect(s.internal).toMatchObject({ ids: ['e1', 'e3', 'e2'], count: 3, hours: 1.25 });
+    expect(s.internal.byDay).toEqual([{ day: '2026-11-17', count: 2, hours: 1 }, { day: '2026-11-16', count: 1, hours: 0.25 }]);
+    expect(s.looksRight.ids.some((i) => s.internal.ids.includes(i))).toBe(false);
+  });
+
+  it('is not settled: a guess, a flagged or incomplete row, held, on a canvas, not yet over, no opp, approved, a long internal row or one from a meeting', () => {
+    const rows = [
+      meeting('guess', { confidence: 'guess' }),
+      meeting('flag', { issues: ['overlaps 10:00 block'] }),
+      meeting('notype', { taskType: null }),
+      meeting('nohours', { durationH: 0 }),
+      meeting('held', { status: 'needs_input' }),
+      meeting('canvas', { canvasDraftId: 'd1' }),
+      meeting('future', { end: '2026-11-18T21:00:00.000Z' }),
+      meeting('noopp', { oppId: null, oppName: null }),
+      meeting('approved', { status: 'approved' }),
+      evidence('long', { durationH: 1 }),
+      evidence('fromcal', { sources: [{ kind: 'calendar', label: 'Calendar · block' }] }),
+      meeting('ok'),
+    ];
+    const s = settledRows(input(rows));
+    expect([...s.looksRight.ids, ...s.internal.ids]).toEqual(['ok']);
+    // a row on an applied canvas is handed off
+    const applied = settledRows(input([meeting('ok')], { canvases: [{ state: 'applied', rowIds: ['ok'] }] }));
+    expect(applied.looksRight.count).toBe(0);
+    expect(settledRows(input([meeting('ok')], { taskTypeRequired: false })).looksRight.count).toBe(1);
   });
 });

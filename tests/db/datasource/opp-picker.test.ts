@@ -16,6 +16,7 @@ import { actors, withChangeSet } from '../../../src/db/changeset';
 import type { DbHandle } from '../../../src/db/client';
 import { MOCK_ORG62_OPPS, searchMockOrg62Opps, soqlAnswer } from '../../../src/mock/org62-opps';
 import { DbDataSource } from '../../../src/server/datasource/db';
+import { ADDED_OPPS_KV, DC_SUGGEST_JOB, runDcBatch } from '../../../src/server/datasource/db/attribution';
 import { uuidFor } from '../../../src/server/datasource/db/ids';
 import { interimRanker } from '../../../src/server/datasource/db/rank';
 import { buildLogBatch } from '../../../src/server/datasource/db/store/log-batch';
@@ -191,6 +192,15 @@ describe.runIf(BE1B)('opp picker on db', () => {
     const deal = (await db.getDeals({} as never)).accounts.find((a) => a.name === 'Stark Labs');
     expect(deal?.org62Url).toContain(STARK.AccountId);
 
+    // a deliberate add is remembered and proposed as a DC (dc.ts `added`): the marker is in the same change set, the batch queued
+    const marked = (await handle.db.execute<{ value: Record<string, { at: string; label: string | null }> }>(sql`select value from user_settings where owner_user_id = ${L.userId} and key = ${ADDED_OPPS_KV}`)).rows[0]!.value;
+    expect(marked[opp.id]).toMatchObject({ label: expect.any(String) });
+    expect(Number((await handle.db.execute<{ n: string }>(sql`select count(*) as n from jobs where kind = ${DC_SUGGEST_JOB} and dedupe_key = ${`${DC_SUGGEST_JOB}:${L.userId}:added`}`)).rows[0]!.n)).toBeGreaterThan(0);
+    await runDcBatch(handle.db, L.userId, L.now);
+    const sug = (await db.getDcSuggestions({} as never)).suggestions.find((x) => x.oppId === opp.id);
+    expect(sug).toMatchObject({ state: 'new', preTicked: false });
+    expect(sug!.reasons.map((x) => x.code)).toContain('added');
+
     // picking the same record again reads nothing (the app has it now)
     const reads0 = reads.length;
     const again = await db.pickOrg62Opp({ params: { id }, body: { ifVersion: r.entity.version, org62Id: STARK.Id } });
@@ -202,6 +212,23 @@ describe.runIf(BE1B)('opp picker on db', () => {
     expect(Number((await handle.db.execute<{ n: string }>(sql`select count(*) as n from opportunities where org62_opportunity_id = ${STARK.Id}`)).rows[0]!.n)).toBe(0);
     expect(Number((await handle.db.execute<{ n: string }>(sql`select count(*) as n from accounts where org62_account_id = ${STARK.AccountId}`)).rows[0]!.n)).toBe(0);
     expect(await what(id)).toEqual({ what_kind: 'none', what_org62_id: null, what_name: null });
+  });
+
+  it('an add from before the marker existed still counts: the audit log knows who inserted the opp', async () => {
+    const id = T('ac_wed_hooli');
+    const cur = await rowOf('ac_wed_hooli');
+    await db.pickOrg62Opp({ params: { id }, body: { ifVersion: cur.version, org62Id: STARK.Id } });
+    const oppId = uuidFor(`proj:opportunity:${L.userId}:${STARK.Id}`);
+    await setup(sql`delete from user_settings where owner_user_id = ${L.userId} and key = ${ADDED_OPPS_KV}`);
+    await runDcBatch(handle.db, L.userId, L.now);
+    const sug = (await db.getDcSuggestions({} as never)).suggestions.find((x) => x.oppId === oppId);
+    expect(sug).toMatchObject({ state: 'new', preTicked: false });
+    expect(sug!.reasons.map((x) => x.code)).toContain('added');
+    // leave the suite as it was: the opp, its account and the row's pick go
+    await setup(sql`delete from dc_suggestions where opportunity_id = ${oppId}::uuid`);
+    await setup(sql`update activity_entries set opportunity_id = null where id = ${id}::uuid`);
+    await setup(sql`delete from opportunities where id = ${oppId}::uuid`);
+    await setup(sql`delete from accounts where org62_account_id = ${STARK.AccountId}`);
   });
 
   it('an account the app has keeps its record; a logged row and an unknown record are refused', async () => {

@@ -303,19 +303,22 @@ export function UseCaseQuestions({ items }: { items: readonly UseCaseLanding[] }
   const [open, setOpen] = useState<string | null>(null);
   return (
     <ul className="min-w-0 rounded-lg bg-surface" data-testid="needs-use-cases">
-      {items.map((x) => (
+      {items.map((x) => {
+        const meta = [x.companyName, x.oppName].filter(Boolean).join(' · ');
+        return (
         <li key={x.key} className="min-w-0 border-t border-line px-4 py-2.5 first:border-t-0">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="min-w-0 flex-1 font-bold break-words text-fg">{x.title}</span>
-            <span className="text-caption text-muted">{[x.companyName, x.oppName].filter(Boolean).join(' · ')}</span>
-            <span className="text-caption text-muted">{whereLine(x)}</span>
-            <button type="button" className="text-caption font-bold text-link hover:underline" onClick={() => setOpen((c) => (c === x.key ? null : x.key))} aria-expanded={open === x.key}>
+            <span className="min-w-0 flex-[1_1_14rem] truncate font-bold text-fg" title={x.title} data-testid="use-case-question-title">{x.title}</span>
+            <span className="min-w-0 truncate text-caption text-muted" title={meta || undefined} data-testid="use-case-question-meta">{meta}</span>
+            <span className="shrink-0 text-caption text-muted">{whereLine(x)}</span>
+            <button type="button" className="shrink-0 text-caption font-bold text-link hover:underline" onClick={() => setOpen((c) => (c === x.key ? null : x.key))} aria-expanded={open === x.key}>
               {open === x.key ? 'Hide details' : 'Details'}
             </button>
           </div>
           <div className="mt-2">{open === x.key ? <UseCaseDetail x={x} /> : <QuestionBox x={x} inline />}</div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

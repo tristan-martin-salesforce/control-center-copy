@@ -20,8 +20,8 @@ import type { World } from '../../src/engines/attribution/types';
 import { applyConfirm, confirmRequest, parseConfirm } from '../../src/engines/use-cases/confirm';
 import { candidateRowKey, canvasCreateOf, decideCandidate, landingOf, pendingCandidateCreates, stagePlanOf, withoutCandidateDuplicates } from '../../src/engines/use-cases/stage';
 import { dedupeKeyOf, problemKey, sameUseCase, trigramSimilarity } from '../../src/engines/use-cases/similar';
-import { extractMentions } from '../../src/engines/use-cases/extract';
-import { findMatch, planCandidates } from '../../src/engines/use-cases/plan';
+import { extractMentions, looksLikeName } from '../../src/engines/use-cases/extract';
+import { findMatch, planCandidates, tidyCandidates } from '../../src/engines/use-cases/plan';
 import { mentionsOf } from '../../src/engines/use-cases/mentions';
 import { productsIn, productVocabulary } from '../../src/engines/use-cases/vocab';
 import type { UcCandidateRow, UcExisting, UcSource } from '../../src/engines/use-cases/types';
@@ -157,6 +157,70 @@ describe('attribution and dedupe', () => {
     expect(c.alternates.length).toBeLessThanOrEqual(3);
     expect(c.alternates.every((o) => o.accountId === acct.id)).toBe(true);
     expect(c.dedupeKey.startsWith(`a:${acct.id}|`)).toBe(true);
+  });
+});
+
+describe('names, invitations and moving away are not use cases; one source never makes two (owner feedback 2026-12-01)', () => {
+  const mail = (title: string, text = ''): UcSource => ({ kind: 'mail_thread', key: `m:${title}`, sourceItemIds: ['m'], title, text, at: '2026-11-20T10:00:00.000Z', url: null, externalEmails: ['pat@cust.example'], externalDomains: ['cust.example'], explicit: null });
+  const meeting = (title: string, text = ''): UcSource => ({ ...mail(title, text), kind: 'meeting', key: `e:${title}` });
+  const titles = (src: UcSource) => extractMentions(src).map((m) => m.title);
+
+  it('"Agent Memory Demo for Chait" is the Agent Memory demo, not a use case called Chait', () => {
+    expect(titles(meeting('ISI/SF: Agent Memory Demo for Chait @ Tue Nov 24, 2026 12:30pm - 1pm (MST)'))).toEqual(['Agent Memory']);
+    expect(titles(meeting('Demo for Chait Tuesday Nov 24, 2026 ⋅ 12:30pm – 1pm Mountain Time'))).toEqual([]);
+    expect(looksLikeName('Chait', productVocabulary())).toBe(true);
+    expect(looksLikeName('Order status', productVocabulary())).toBe(false);
+    expect(looksLikeName('Agentforce', productVocabulary())).toBe(false);
+  });
+
+  it('a calendar invitation in the mail yields nothing (the meeting is its own source)', () => {
+    for (const t of ['Invitation: Agent Memory Demo for Chait @ Tue Nov 24, 2026', 'Updated invitation: ISI/SF: Agent Memory Demo for Chait', 'Updated invitation with note: Agent Memory Demo for Chait', 'Accepted: Agent Memory Demo']) {
+      expect(extractMentions(mail(t, 'Agent Memory Demo for Chait Tuesday Nov 24, 2026 ⋅ 12:30pm – 1pm')), t).toEqual([]);
+    }
+  });
+
+  it('what we will do for them, and a question, are not their use case', () => {
+    expect(titles(mail('Plan', 'Team has experience implementing similar solutions and plans to provide a prescriptive framework and recommendations.'))).toEqual([]);
+    expect(titles(meeting('Acme discovery', 'Purpose: to deep dive into the workflows, people and a reverse demo of how claims are being handled today.'))).toEqual([]);
+  });
+
+  it('a date or time after the object never ends up in a title', () => {
+    expect(titles(meeting('Kickoff', 'They want a working demo of claims triage Tuesday Nov 24, 2026 at 12:30pm.'))).toEqual(['Claims triage']);
+  });
+
+  it('moving away from a product is a risk, not a use case', () => {
+    expect(titles(mail('Debrief', 'Acme indicated plans to shift away from Data 360 for Member 360 use cases.'))).toEqual([]);
+    expect(titles(mail('Debrief', 'They plan to switch to another platform for profiles.'))).toEqual([]);
+  });
+
+  it('the same source and the same use case is one candidate, even when the attribution moved to another account', () => {
+    const src: UcSource = { kind: 'gemini_note', key: 's1', sourceItemIds: ['s1'], title: 'Weekly sync', text: '## Summary\nThey want to build a claims triage agent.', at: '2026-11-10T10:00:00.000Z', url: null, externalEmails: ['a@cust.example'], externalDomains: ['cust.example'], explicit: { oppIds: [opps[0]!.id], via: 'The meeting' } };
+    const first = planCandidates({ sources: [src], mentions: mentionsOf([src]).sure, world, totals4w: new Map(), existing: [], candidates: [], now: src.at, newId: () => 'c1' });
+    expect(first.creates).toHaveLength(1);
+    const otherOpp = opps.find((o) => o.account_id !== opps[0]!.account_id)!;
+    const moved = { ...src, explicit: { oppIds: [otherOpp.id], via: 'The meeting' } };
+    const again = planCandidates({ sources: [moved], mentions: mentionsOf([moved]).sure, world, totals4w: new Map(), existing: [], candidates: first.creates, now: src.at, newId: () => 'c2' });
+    expect(again.creates).toHaveLength(0);
+    // a rejected one keeps its source out too
+    const rejected = first.creates.map((c) => ({ ...c, status: 'rejected' as const }));
+    expect(planCandidates({ sources: [moved], mentions: mentionsOf([moved]).sure, world, totals4w: new Map(), existing: [], candidates: rejected, now: src.at, newId: () => 'c3' }).creates).toHaveLength(0);
+  });
+
+  it('the tidy pass puts away what is waiting and no longer reads as a use case, and twins; never what you touched', () => {
+    const src: UcSource = { kind: 'gemini_note', key: 's1', sourceItemIds: ['s1'], title: 'Weekly sync', text: '## Summary\nThey want to build a claims triage agent.', at: '2026-11-10T10:00:00.000Z', url: null, externalEmails: ['a@cust.example'], externalDomains: ['cust.example'], explicit: { oppIds: [opps[0]!.id], via: 'The meeting' } };
+    const [good] = planCandidates({ sources: [src], mentions: mentionsOf([src]).sure, world, totals4w: new Map(), existing: [], candidates: [], now: src.at, newId: () => 'good' }).creates;
+    const row = (id: string, x: Partial<UcCandidateRow>): UcCandidateRow => ({ ...good!, id, ...x });
+    const rows = [
+      good!,
+      row('twin', { accountId: 'acc-other', oppId: null, createdAt: '2026-11-12T10:00:00.000Z' }), // same source and use case under another account
+      row('chait', { title: 'Chait', problem: 'Agent Memory Demo for Chait', sourceKey: 'm1', evidence: [] }),
+      row('shift', { title: 'Away from Data 360 for Member 360 use cases', problem: 'Acme indicated plans to shift away from Data 360 for Member 360 use cases.', sourceKey: 'm2', evidence: [] }),
+      row('mine', { title: 'Chait', problem: 'Agent Memory Demo for Chait', sourceKey: 'm3', evidence: [], status: 'edited' }),
+      // a title today's rules would not write (the audience and the invite's date, read as the use case): put away
+      row('dated', { title: 'Chait Tuesday Nov 24', problem: 'Agent Memory Demo for Chait Tuesday Nov 24, 2026 ⋅ 12:30pm – 1pm Mountain Time', sourceKey: 'm4', evidence: [] }),
+    ];
+    const t = tidyCandidates(rows);
+    expect(Object.fromEntries(t.reject.map((r) => [r.id, r.reason]))).toEqual({ twin: 'duplicate', chait: 'not_use_case', shift: 'not_use_case', dated: 'not_use_case' });
   });
 });
 

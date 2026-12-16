@@ -7,7 +7,7 @@ import { loggingProfile, withPersonaTarget } from '@/engines/activity/persona';
 import { personaOf, featureActive } from '@/personas';
 import { canvasHolds, markCanvasHolds } from '@/lib/canvas/payload';
 import { addDays, format, parseISO } from 'date-fns';
-import type { ActivityEntry, OnsiteDay, TimeWeek } from '@/contract';
+import type { ActivityEntry, OnsiteDay, PatchActivityRequest, TimeWeek } from '@/contract';
 import { invalid, notFound } from '@/server/errors';
 import { org62AccountIdOfUrl } from '@/engines/attribution/target';
 import { patchedEntry, targetPatch, planDismissFromSource, planRemoveRule, rulesView } from '@/server/time/dismiss';
@@ -18,6 +18,7 @@ import { mockPreflightContext } from '../outbox';
 import { resolvedEntry, resolvedSummary } from '@/server/time/relog';
 import { isPendingLogCanvas, preflightDraft } from '@/server/time/canvas-preflight';
 import { activityStamps, buildActivityLog } from '../../activity-log';
+import { approvableIds, settledVia } from '../../settled';
 import { withSuggestions, type StoredSuggestion, type SuggestContext } from '@/lib/time-suggest';
 import { MOCK_ORG62_OPPS, mockAccountIdFor, mockOppIdFor, mockOrg62AccountIdFor, mockOrg62IdFor, searchMockOrg62Opps } from '@/mock/org62-opps';
 import { org62RecordUrl } from '@/projections/links';
@@ -145,6 +146,57 @@ export class MockTime {
     return { entity: this.suggested([next])[0]!, auditId: entry?.id ?? null };
   }
 
+  // ---- D-104 (Phase 2): settled rows, and one answer for the rows like it (each ONE change; the db's twins) -------
+  async getSettledRows(_i: I<'getSettledRows'>): Promise<Res<'getSettledRows'>> {
+    return settledVia(this.ctx.ds, this.ctx.now());
+  }
+
+  async approveActivities({ body }: I<'approveActivities'>): Promise<Res<'approveActivities'>> {
+    const ids = approvableIds(await settledVia(this.ctx.ds, this.ctx.now()), body.ids);
+    if (!ids.ok.length) return { entity: { approved: [], skipped: ids.skipped }, auditId: null };
+    const r = this.patchMany('activity.approve_settled', `Approved ${ids.ok.length} settled ${ids.ok.length === 1 ? 'row' : 'rows'}`, ids.ok.map((id) => ({ id, patch: { status: 'approved' as const } })));
+    return { entity: { approved: ids.ok, skipped: ids.skipped }, auditId: r };
+  }
+
+  async previewCorrection({ query }: I<'previewCorrection'>): Promise<Res<'previewCorrection'>> {
+    return this.ctx.ds.attribution.previewCorrection(query.entryId, query.oppId);
+  }
+
+  async applyCorrection({ body }: I<'applyCorrection'>): Promise<Res<'applyCorrection'>> {
+    const { alsoFixes } = this.ctx.ds.attribution.previewCorrection(body.entryId, body.oppId);
+    const would = new Set(alsoFixes.map((a) => a.id));
+    const asked = [...new Set(body.alsoIds)];
+    const also = asked.filter((id) => id !== body.entryId && would.has(id));
+    const skipped = asked.filter((id) => !also.includes(id)).map((id) => ({ id, why: 'The rule no longer moves it (it changed, or you set it yourself)' }));
+    const items = [{ id: body.entryId, patch: { oppId: body.oppId }, learn: true }, ...also.map((id) => ({ id, patch: { oppId: body.oppId } }))];
+    const auditId = this.patchMany('activity.correction', also.length ? `Set the opp on ${items.length} rows` : 'Edited log row', items);
+    return { entity: { applied: items.map((x) => x.id), skipped }, auditId };
+  }
+
+  /** The rows' patches, each exactly PATCH /activity/:id's, in ONE audited change. `learn`: the attribution engine learns from that row only. */
+  private patchMany(action: string, summary: string, items: ReadonlyArray<{ id: string; patch: PatchActivityRequest['patch']; learn?: boolean }>): string | null {
+    const first = this.ctx.store.must('activity', items[0]!.id, 'Activity entry');
+    const planned = items.map((it) => {
+      const cur = this.ctx.store.must('activity', it.id, 'Activity entry');
+      const tp = targetPatch(cur, it.patch);
+      const opp = tp.oppId ? this.ctx.store.get('opps', tp.oppId) : undefined;
+      const { next: edited } = patchedEntry(cur, it.patch, opp ? { name: opp.name, accountName: this.ctx.store.get('accounts', opp.accountId)?.name ?? null } : null, null);
+      const holder = canvasHolds(this.ctx.store.all('drafts')).rows.get(cur.id);
+      return { it, cur, tp, next: activityStamps(this.ctx.bump(edited)), held: holder ? this.ctx.store.get('drafts', holder) : undefined };
+    });
+    const { entry } = this.ctx.tx({ actor: 'user', action, summary, entity: { type: 'activity_entry', id: first.id, label: first.description } }, (tx) => {
+      for (const p of planned) {
+        if (p.it.learn && (p.tp.oppId !== undefined || p.tp.internal)) this.ctx.ds.attribution.learnFromRow(tx, p.cur, p.next);
+        tx.put('activity', p.next);
+        if (p.held && isPendingLogCanvas(p.held)) {
+          const out = preflightDraft(p.held, mockPreflightContext(this.ctx.store, new Set([p.cur.id])));
+          if (out.next) tx.put('drafts', this.ctx.bump(out.next));
+        }
+      }
+    });
+    return entry?.id ?? null;
+  }
+
   // D-65 (TL-14, TL-20): Log again / Leave out on a row that is not in Org62 after all (the db's rule, relog.ts)
   async resolveActivity({ params, body }: I<'resolveActivity'>): Promise<Res<'resolveActivity'>> {
     const cur = this.ctx.store.must('activity', params.id, 'Activity entry');
@@ -225,6 +277,7 @@ export class MockTime {
       this.ctx.ds.attribution.learnFromRow(tx, cur, next);
       return tx.put('activity', next);
     });
+    if (rec) this.ctx.ds.attribution.noteAddedOpps([{ oppId: result.oppId!, label: cur.description }]);
     return { entity: result, auditId: entry?.id ?? null };
   }
 

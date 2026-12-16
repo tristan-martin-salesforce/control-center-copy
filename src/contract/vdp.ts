@@ -19,7 +19,8 @@ export {
   VdpStepPolicy, VdpSuggestion, VdpStepAutopilot, VdpStepState, VdpApplyField, VdpApply, VdpStep, VdpStatusState,
   VdpStatus, VdpRowPeople, VdpRowSummary, VdpAutopilotEntry, VdpAutopilotState, VdpAssetItem,
   DEFAULT_VDP_AUTOPILOT_STATE, VdpCoverageRow, VdpNotInVdpRow, VdpTreeLeaf, VdpTreeItem, VdpTreeSection, VdpTreeVdp,
-  VdpIdentityPick, VdpIdentityAlternative, VdpCompanyIdentity, VdpTreeCompany, VdpPushNode, VdpPushStage, VdpPushRun,
+  VdpIdentityPick, VdpIdentityAlternative, VdpCompanyIdentity, VdpTreeCompany, VdpTreePerson, VdpPushNode, VdpPushStage, VdpPushRun,
+  VdpPushHistory, VdpPushHistoryRun, DEFAULT_VDP_PUSH_HISTORY,
   VdpCoveragePayload, DraftVdpUpdateRequest, VdpFieldChange, VdpActionInput, PushVdpChangesRequest,
   PushVdpChangesResult, DraftVdpUpdateResult,
 } from './vdp.coverage';
@@ -301,3 +302,13 @@ export const SearchVdpCompaniesResult = z.object({
   note: z.string().nullable().default(null),
 });
 export type SearchVdpCompaniesResult = z.infer<typeof SearchVdpCompaniesResult>;
+
+/**
+ * D-106 "Remove AE": take one AE off a VDP. Stages ONE `set_vdp_owners` Outbox item (the live AE list minus this email,
+ * guarded on that live list); never suggested, never autopilot's. Refused when it would leave the VDP with no AE.
+ */
+export const RemoveVdpAeRequest = z.object({
+  vdpSlug: z.string().min(1).max(200),
+  email: z.string().trim().min(3).max(320),
+});
+export type RemoveVdpAeRequest = z.infer<typeof RemoveVdpAeRequest>;

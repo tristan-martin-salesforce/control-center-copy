@@ -35,6 +35,14 @@ async function call<K extends RouteKey>(key: K, input: unknown = {}): Promise<Ro
 }
 
 describe('DC suggestions (mock)', () => {
+  it('Deals ▸ add from Org62 proposes the added opp as a DC at once, unticked, with no linked row to name', async () => {
+    const added = await call('addOrg62Opps', { body: { org62Ids: ['006XX0000MOCK03AAA'] } });
+    const oppId = added.entity.added[0]!.oppId;
+    const s = (await call('getDcSuggestions')).suggestions.find((x) => x.oppId === oppId);
+    expect(s).toMatchObject({ state: 'new', preTicked: false, splitPercent: 100 });
+    expect(s!.reasons).toEqual([{ code: 'added', text: 'You added it from Org62' }]);
+  });
+
   it('coverage rows at scale 1 (D-103 a): a specialist AE on the opp team (not its owner) and an OOO cover at its 50% split', async () => {
     const p = await call('getDcSuggestions');
     const s = p.suggestions.find((x) => x.oppId === 'opp_hooli_data');

@@ -322,6 +322,10 @@ export class MockDataSource implements DataSource, ScenarioHost {
   checkCanvasOrg62(i: I<'checkCanvasOrg62'>) { return this.time.checkCanvasOrg62(i); }
   patchActivity(i: I<'patchActivity'>) { return this.time.patchActivity(i); }
   resolveActivity(i: I<'resolveActivity'>) { return this.time.resolveActivity(i); }
+  getSettledRows(i: I<'getSettledRows'>) { return this.time.getSettledRows(i); }
+  approveActivities(i: I<'approveActivities'>) { return this.time.approveActivities(i); }
+  previewCorrection(i: I<'previewCorrection'>) { return this.time.previewCorrection(i); }
+  applyCorrection(i: I<'applyCorrection'>) { return this.time.applyCorrection(i); }
   getOppOptions(i: I<'getOppOptions'>) { return this.time.getOppOptions(i); }
   searchOrg62Opps(i: I<'searchOrg62Opps'>) { return this.time.searchOrg62Opps(i); }
   pickOrg62Opp(i: I<'pickOrg62Opp'>) { return this.time.pickOrg62Opp(i); }
@@ -360,6 +364,7 @@ export class MockDataSource implements DataSource, ScenarioHost {
   removeCanvasRows(i: I<'removeCanvasRows'>) { return this.canvas.removeCanvasRows(i); }
   editCanvasRow(i: I<'editCanvasRow'>) { return this.canvas.editCanvasRow(i); }
   draftVdpUpdate(i: I<'draftVdpUpdate'>) { return this.vdp.draftVdpUpdate(i); }
+  removeVdpAe(i: I<'removeVdpAe'>) { return this.vdp.removeVdpAe(i); }
   pushVdpChanges(i: I<'pushVdpChanges'>) { return this.vdp.pushVdpChanges(i); }
   searchVdpCompanies(i: I<'searchVdpCompanies'>) { return this.vdp.searchVdpCompanies(i); }
   setVdpIdentity(i: I<'setVdpIdentity'>) { return this.vdp.setVdpIdentity(i); }

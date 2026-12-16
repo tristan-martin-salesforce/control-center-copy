@@ -258,3 +258,5 @@ export const groupVerbLabel = (g: Pick<FixGroup, 'accept'> & Partial<Pick<FixGro
  * count; the Internal rows the app suggests are named apart, never in it). A band with no rows has none.
  */
 export const bandLabel = (band: FixBand, n: number, internal = 0): string => (band === 'accept' ? `Accept ${n}${internal ? ` · Internal ${internal}` : ''}` : `Review ${n}`);
+
+export { groupLabelOf } from './fix-label';

@@ -21,7 +21,8 @@ import { deletedOrg62OppIds, loadGapEntities, loadVdpRecords, loadVdpServer } fr
 import { assistantDayLeft, backfillRuns, checkTransition, enqueueBackfill, loadCandidates, setCandidateStatus, VDP_ASSETS_QUEUE } from '../store/vdp-candidates';
 import { candidateKey, effectiveSlug, slugByAccount, vdpDetailFrom } from '@/server/vdp/detail';
 import { expectedRunUsd, planFindAssets, vdpDetailCandidate } from '@/server/vdp/find';
-import { actionDraftFor, gapEntities, vdpActionFor, vdpActionForItem, vdpCoverageAndQueue, type CoverageAutopilot } from '@/server/vdp/coverage';
+import { AE_FOLDED_REASON, planAddAe, planRemoveAe, type RemoveAePlan } from '@/server/vdp/owners-remove';
+import { actionDraftFor, capabilitiesOf, gapEntities, vdpActionFor, vdpActionForItem, vdpCoverageAndQueue, type CoverageAutopilot } from '@/server/vdp/coverage';
 import { runVdpAutopilot, type AutopilotApplyResult, type AutopilotPort, type AutopilotRunResult } from '@/server/vdp/autopilot';
 import { activePushOf, liveMadeVia, nextPushRuns, publicPushRun, pushRunsOf, pushTimeoutSeconds, runVdpPush, settlePushRuns, startVdpPush, VDP_PUSH_JOB, VDP_PUSH_KV, type PushDelivery, type PushRoutePort, type VdpLiveReads } from '@/server/vdp/push';
 import { identityIn, nextOverrides, overrideFrom, searchCompaniesLocal, searchResult, withoutOverride } from '@/server/vdp/identity';
@@ -221,6 +222,12 @@ export class DbVdp {
   }
 
   async draftVdpUpdate({ body }: I<'draftVdpUpdate'>): Promise<Res<'draftVdpUpdate'>> {
+    // "+ Add AE" (a typed email, no item): the same one full-list item a removal makes, folded with a staged AE item
+    if (!body.itemKey && body.op === 'set_vdp_owners' && body.field === 'account_executives' && body.value !== undefined) {
+      const st = await this.vdpState();
+      const plan = planAddAe({ snap: st.snapshots.find((s) => s.slug === body.vdpSlug), slug: body.vdpSlug ?? '', emails: body.value.split(/[\s,;]+/), drafts: st.drafts, caps: capabilitiesOf(st.server) });
+      return this.stageAeItem(plan, 'vdp.ae.add', `Add AE ${plan.name}: staged for your Apply`);
+    }
     const m = await this.ctx.model(WHOLE);
     let dest: ActionDestination;
     if (body.itemKey) {
@@ -242,6 +249,29 @@ export class DbVdp {
     this.ctx.bus.publishTables(['drafts'], [draft.id], 'vdp.update.draft');
     const saved = (await this.ctx.model(WHOLE)).get('drafts', draft.id) ?? draft;
     return { entity: { draft: saved, destination: dest }, auditId: r.auditId };
+  }
+
+  /**
+   * D-106 Remove AE: ONE `set_vdp_owners` item (the live AE list minus one email, guarded on it) for your Apply. When an
+   * AE item for the VDP is already staged the two fold into one full-list item and the old one is discarded with it.
+   */
+  async removeVdpAe({ body }: I<'removeVdpAe'>): Promise<Res<'removeVdpAe'>> {
+    const st = await this.vdpState();
+    const plan = planRemoveAe({ snap: st.snapshots.find((s) => s.slug === body.vdpSlug), slug: body.vdpSlug, email: body.email, drafts: st.drafts, caps: capabilitiesOf(st.server) });
+    return this.stageAeItem(plan, 'vdp.ae.remove', `Remove AE ${plan.name}: staged for your Apply`);
+  }
+
+  /** One AE item (an add or a removal), and the staged one it replaced discarded in the same change set. */
+  private async stageAeItem(plan: RemoveAePlan, action: string, summary: string): Promise<Res<'draftVdpUpdate'>> {
+    const draft = actionDraftFor(plan.dest, { id: crypto.randomUUID(), now: this.ctx.now().toISOString(), rendered: (doc) => renderAll(plan.dest, doc) });
+    const r = await this.ctx.mutate({ action, summary: summary.slice(0, 200), entity: { type: 'draft', id: draft.id }, undoable: false }, async (w, model) => {
+      await insertDraft(w, draft);
+      const old = plan.supersedes ? model.get('drafts', plan.supersedes.id) : null;
+      if (old && (old.status === 'ready' || old.status === 'failed')) await updateDraft(w, old, { ...old, status: 'discarded', rejectedReason: AE_FOLDED_REASON }, { bump: true });
+    });
+    this.ctx.bus.publishTables(['drafts'], [draft.id, ...(plan.supersedes ? [plan.supersedes.id] : [])], action);
+    const saved = (await this.ctx.model(WHOLE)).get('drafts', draft.id) ?? draft;
+    return { entity: { draft: saved, destination: plan.dest }, auditId: r.auditId };
   }
 
   /**

@@ -22,7 +22,8 @@
  * `get_vdp_assets` read the target now, and the write is refused (nothing sent) when a value the item
  * changes is no longer what the mirror read (`conflict`: a person changed it in VDP), or VDP already holds what it would
  * set (`already_in_vdp`). set_vdp_owners sends the role's full list (it replaces it): it goes only while VDP's list is
- * still the one the item was built on, so the list sent is the live one plus the new people. A new use case whose
+ * still the one the item was built on, so the list sent is the live one plus the new people, or (D-106 Remove AE) minus
+ * one: a removal is `already_in_vdp` once the person is gone, and its read-back checks they are ABSENT. A new use case whose
  * title VDP already has, an asset already linked, a Generate on a use case that has AI fields: refused. (A create_vdp's
  * live check, VD-25, is the push's: src/server/vdp/push.ts, through the read client.)
  *
@@ -31,7 +32,7 @@
  * another VDP, an account id that differs) are kept on the item (VD-12).
  */
 import type { DispatchMode } from '@/contract';
-import { coerceVdpValue, isListField, isVdpOp, pendingOf, vdpArgsFor, type VdpOp, type VdpValue } from '@/lib/vdp/payload';
+import { coerceVdpValue, isListField, isVdpOp, pendingOf, removedOwners, vdpArgsFor, type VdpOp, type VdpValue } from '@/lib/vdp/payload';
 
 import { classifyDeliveryError } from '../errors';
 import { canonicalJson } from '../hash';
@@ -147,8 +148,11 @@ function emailsOnRow(row: Record<string, unknown>, field: 'account_executives' |
   return (Array.isArray(list) ? list : []).map((p) => (typeof p === 'string' ? p : typeof obj(p)?.email === 'string' ? (obj(p)!.email as string) : '')).filter(Boolean).map((e) => e.toLowerCase());
 }
 
-/** Does the read row hold this field's value? Lists: every id or email is present (adds never remove). */
-function holds(row: Record<string, unknown>, field: string, expected: VdpValue): boolean {
+/**
+ * Does the read row hold this field's value? Lists: every id or email is present (adds never remove). `before` (an
+ * owners item's live list when it was built): whoever it took off must be ABSENT now (D-106 Remove AE).
+ */
+function holds(row: Record<string, unknown>, field: string, expected: VdpValue, before?: VdpValue | null): boolean {
   if (field === 'add_opportunity_ids' || field === 'salesforce_opportunity_ids' || field === 'salesforce_opportunity_id') {
     const on = new Set(oppIdsOnRow(row).map(id15));
     return (Array.isArray(expected) ? expected : [String(expected)]).every((x) => on.has(id15(x)));
@@ -160,7 +164,8 @@ function holds(row: Record<string, unknown>, field: string, expected: VdpValue):
   }
   if (field === 'account_executives' || field === 'technical_architects') {
     const on = new Set(emailsOnRow(row, field));
-    return (Array.isArray(expected) ? expected : [String(expected)]).every((x) => on.has(x.toLowerCase()));
+    const present = (Array.isArray(expected) ? expected : [String(expected)]).every((x) => on.has(x.toLowerCase()));
+    return present && removedOwners({ field, before, value: expected }).every((x) => !on.has(x));
   }
   if (field === 'company_id') return String(obj(row.company)?.id ?? row.companyId ?? row.company_id ?? '') === String(expected);
   if (isListField(field)) return false;
@@ -228,7 +233,8 @@ async function readbackOf(read: ReadFn, ctx: ReadbackContext): Promise<ReadbackO
   }
   // add_vdp_asset / create_company: found by its url / id is the check; the rest compare each field
   const checked = tool === 'add_vdp_asset' || tool === 'create_company' ? [] : fields;
-  const off = checked.filter((f) => !holds(row, f.field, f.after)).map((f) => f.field);
+  const before = new Map(changesOf(ctx.payload).map((c) => [c.field, c.before as VdpValue | null] as const));
+  const off = checked.filter((f) => !holds(row, f.field, f.after, before.get(f.field))).map((f) => f.field);
   if (!off.length) return { readback: 'confirmed', detail: 'Verified in VDP ✓', matchedExternalId: id };
   return { readback: 'unconfirmed', detail: `Read-back found ${what} but its ${off.join(', ')} differ${off.length === 1 ? 's' : ''}`, matchedExternalId: id };
 }
@@ -321,7 +327,12 @@ async function preflight(read: ReadFn, ctx: { payload: Record<string, unknown> }
         const live = new Set(emailsOnRow(row, c.field));
         const before = new Set((Array.isArray(c.before) ? c.before : []).map((x) => String(x).toLowerCase()));
         const after = (Array.isArray(c.after) ? c.after : [c.after]).map((x) => String(x).toLowerCase());
-        if (after.every((x) => live.has(x))) return refuse('already_in_vdp', `VDP already lists them as ${c.field === 'account_executives' ? 'AE' : 'TA'}: nothing was sent`);
+        const role = c.field === 'account_executives' ? 'AE' : 'TA';
+        // D-106 Remove AE: done once VDP no longer lists the person; the list sent is never empty (the payload refuses [])
+        const removed = removedOwners({ field: c.field, before: c.before as VdpValue | null, value: c.after as VdpValue | null });
+        if (removed.length) {
+          if (removed.every((x) => !live.has(x))) return refuse('already_in_vdp', `VDP no longer lists them as ${role}: nothing was sent`);
+        } else if (after.every((x) => live.has(x))) return refuse('already_in_vdp', `VDP already lists them as ${role}: nothing was sent`);
         if (live.size !== before.size || [...live].some((x) => !before.has(x))) return refuse('conflict', `The ${c.field === 'account_executives' ? 'AE' : 'TA'} list changed in VDP since the last read: nothing was sent (setting it would replace who is there). The next read shows it`);
       }
       return go;

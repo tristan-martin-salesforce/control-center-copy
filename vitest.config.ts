@@ -42,7 +42,7 @@ applyDbUrlDefaults();
 const serial = process.argv.some((a, i, all) => (a === '--project' ? /^(db|smoke)/.test(all[i + 1] ?? '') : /^--project=(db|smoke)/.test(a)));
 
 const alias = { '@': path.resolve(root, 'src') };
-const setupFiles = ['tests/setup/ledger-gaps.ts']; // D0: no booked call without its audit fields or tokens
+const setupFiles = ['tests/setup/ledger-gaps.ts', 'tests/setup/spend-room.ts']; // D0: no booked call without its audit fields or tokens
 const poolOptions = { forks: { execArgv: workerExecArgv }, threads: { execArgv: workerExecArgv } };
 
 /** Tests always use the committed placeholder seed, never the private fixture. */

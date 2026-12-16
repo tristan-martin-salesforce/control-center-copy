@@ -239,6 +239,7 @@ export class MockDeals {
     if (!found.length) return { entity: { added: [], tracked, missing }, auditId: null };
     const at = this.ctx.nowIso();
     const { entry, result } = this.ctx.tx({ actor: 'user', action: 'deals.add_org62_opps', summary: `Added from Org62: ${found.length === 1 ? found[0]!.Name : `${found.length} opportunities`}`.slice(0, 200), entity: { type: 'opportunity', id: mockOppIdFor(found[0]!.Id), label: found[0]!.Name } }, (tx) => found.map((r) => this.putMockOrg62Opp(tx, r, at)));
+    this.ctx.ds.attribution.noteAddedOpps(result.map((o) => ({ oppId: o.id })));
     return { entity: { added: result.map((o) => ({ ...view(o), org62OpportunityId: this.org62OppIdOf(o) })), tracked, missing }, auditId: entry?.id ?? null };
   }
 

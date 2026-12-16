@@ -2,23 +2,26 @@
 /**
  * Home's "Needs you" block: the one queue (GET /needs, D-86) grouped by its group key, Today first.
  *
- *   Needs you 12 · Today 3 · This week 5 · Deals 2 · Admin 2                            [Review 7]
+ *   Needs you 12 · Today 3 · This week 5 · Deals 2 · Admin 2                  [Review today · 12 · ~4 min]
  *   Today 3: the first three rows, expanded (kit QueueSection of NeedActionRows; See all grows it in place)
  *   ▸ This week 5   ▸ Deals 2   ▸ Admin 2           (collapsed; a click opens that group in place)
  *
- * The header's number is the queue's total, the same one the sidebar shows (needsCount). "Review N" opens drain mode
- * (NeedsReview) over the rows decided here. A decided row leaves at once and the toast offers Undo (useNeedActions).
+ * The header's number is the Review's today count, the same one the sidebar and "Review today" show (needsYouCount); the
+ * rows below are the standing queue minus the company rows the review replaced with item questions. A decided row leaves
+ * at once and the toast offers Undo (useNeedActions).
  */
 import { useCallback, useMemo, useState } from 'react';
 import type { NeedGroupKey, NeedRow } from '@/contract';
 import { QueueSection } from '@/components/kit';
-import { GROUP_LABEL, GROUP_ORDER, hrefOf, panelEntityOf, reviewableNeeds } from '@/components/needs/model';
+import { GROUP_LABEL, GROUP_ORDER, hrefOf, panelEntityOf } from '@/components/needs/model';
 import { NeedActionRow } from '@/components/needs/NeedActionRow';
-import { NeedsReview } from '@/components/needs/NeedsReview';
 import { useNeedActions, useNeeds } from '@/components/needs/useNeeds';
+import { needsYouCount, withoutReviewedVdp } from '@/components/review/model';
+import { ReviewTodayEntry } from '@/components/review/ReviewTodayEntry';
+import { useReviewNeeds } from '@/components/review/useReviewNeeds';
 import { useRightPanel } from '@/components/shell/panel';
 import { navigate } from '@/components/shell/router';
-import { Button, cn, PanelError } from '@/ui';
+import { cn, PanelError } from '@/ui';
 
 /** Rows of the first group shown expanded. */
 export const HOME_NEEDS_OPEN = 3;
@@ -44,12 +47,11 @@ export function HomeNeeds({ className }: { className?: string }) {
   const { run } = useNeedActions();
   const panel = useRightPanel();
   const [selected, setSelected] = useState<string | null>(null);
-  const [reviewing, setReviewing] = useState(false);
   // the first group is open; a click on a collapsed group opens it too (and keeps the others as they are)
   const [opened, setOpened] = useState<ReadonlySet<NeedGroupKey>>(new Set());
-  const rows = q.data?.rows;
+  const review = useReviewNeeds();
+  const rows = useMemo(() => (q.data ? withoutReviewedVdp(q.data.rows, review.rows) : undefined), [q.data, review.rows]);
   const groups = useMemo(() => groupNeeds(rows ?? []), [rows]);
-  const reviewable = useMemo(() => reviewableNeeds(rows ?? []), [rows]);
 
   const open = useCallback(
     (row: NeedRow, mode: 'details' | 'page') => {
@@ -64,14 +66,7 @@ export function HomeNeeds({ className }: { className?: string }) {
 
   if (q.isError && !q.data) return <PanelError title="Needs you couldn’t load" error={q.error} onRetry={() => void q.refetch()} compact />;
   if (!rows) return null;
-  if (reviewing)
-    return (
-      <div className="fixed inset-0 z-40 bg-bg p-6" data-testid="needs-review-home">
-        <NeedsReview rows={rows} onExit={() => setReviewing(false)} onEdit={(row) => open(row, 'details')} />
-      </div>
-    );
-
-  const total = q.data?.total ?? rows.length;
+  const total = needsYouCount(review.rows, rows.length) ?? rows.length;
   const first = groups[0]?.key ?? null;
   const isOpen = (g: NeedGroupKey) => g === first || opened.has(g);
   const toggle = (g: NeedGroupKey) =>
@@ -88,13 +83,11 @@ export function HomeNeeds({ className }: { className?: string }) {
           Needs you <span className="font-normal text-muted tabular-nums" data-testid="home-needs-count">{total}</span>
         </h2>
         {groups.length ? <span className="min-w-0 truncate text-caption text-muted" data-testid="home-needs-groups">{groupCountsLine(groups)}</span> : null}
-        {reviewable.length ? (
-          <Button variant="secondary" size="sm" className="ml-auto" onClick={() => setReviewing(true)} data-testid="needs-review-open" title="One at a time: a do it · s later · x set aside · z undo">
-            Review {reviewable.length}
-          </Button>
-        ) : null}
+        <span className="ml-auto flex items-center gap-2">
+          <ReviewTodayEntry />
+        </span>
       </div>
-      {!total ? <p className="text-caption text-muted">Nothing waits on you: no guesses to confirm, drafts to review or time to log.</p> : null}
+      {!total && !rows.length ? <p className="text-caption text-muted">Nothing waits on you: no guesses to confirm, drafts to review or time to log.</p> : null}
       {groups
         .filter((g) => isOpen(g.key))
         .map((g) => (

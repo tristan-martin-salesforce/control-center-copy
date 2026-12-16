@@ -101,6 +101,8 @@ export const itemKey = {
   ae: (slug: string) => `${slug}:owners:ae`,
   /** D-69 (VD-30): add the AE the Specialist Forecast names now (the live list plus them). */
   aeAdd: (slug: string) => `${slug}:owners:ae:add`,
+  /** D-106: Remove AE: the item a removal stages under (it has no open step: only you start it). */
+  aeRemove: (slug: string) => `${slug}:owners:ae:remove`,
   ta: (slug: string) => `${slug}:owners:ta`,
   asset: (candidateId: string) => `asset:${candidateId}`,
   addOpp: (oppId: string) => `opp:${oppId}:add`,
@@ -220,7 +222,7 @@ const createUseCaseFields = (): VdpApplyField[] => [
   field('details_input', { required: true }),
 ];
 
-/** The AE and the TA: one item per empty role (set_vdp_owners with that role's full list, never changing who is there). */
+/** The AE and the TA: one item per empty role (set_vdp_owners with that role's full list; a role that has someone only gets the AE Specialist Forecast names added, never replaced: removing someone is `removeVdpAe`, D-106, your click). */
 function peopleSteps(i: StepsInput, slug: string, of: (c: VdpGap['code']) => VdpGap[], requires: string[], id: (s: string) => string): VdpStep[] {
   const out: VdpStep[] = [];
   for (const g of of('no_ae')) {

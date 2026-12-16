@@ -21,6 +21,8 @@ import type { DbOrTx } from '@/db/client';
 import { insertLlmCall, ledgerHash, type CallMeasurement } from '@/db/ledger';
 import type { GatewayConfig } from '@/llm/claude-env';
 import { mcpToolName, restrictedTools, traversalMcpServers } from '@/llm/mcp-config';
+import { org62Transport } from '@/llm/org62-claudeai';
+import { org62Soql } from '@/llm/org62-soql';
 import { SCANNER_MODEL } from '@/llm/models';
 import { runOneToolCall, type OneCallResult } from '@/llm/one-call';
 import { loadSkill, type LoadedSkill } from '@/llm/skill-loader';
@@ -83,6 +85,10 @@ export interface ClaudeRelayRuntimeOptions {
   /** Test seam: the SDK's `query`. */
   queryFn?: QueryFn;
   gateway?: GatewayConfig;
+  /** Org62 only (D-107): read over the claude.ai connector (default) or the hosted `Org62-Sobject-Read` server (`mcp`, CC_ORG62_TRANSPORT). */
+  org62Transport?: 'claudeai' | 'mcp';
+  /** Org62 over claude.ai: the dedicated Claude config dir (default: org62ClaudeDir()). */
+  org62ConfigDir?: string;
   /** Default watchdog per call (ms). Default 90 s. */
   timeoutMs?: number;
   ledger?: RelayLedger;
@@ -127,27 +133,33 @@ export function claudeRelayRuntime(o: ClaudeRelayRuntimeOptions): ConnectorRunti
       const cap = opts?.budget ? Math.min(capOf(base), Math.max(0, opts.budget.usd)) : capOf(base);
       const s: LoadedSkill = cap === capOf(base) ? base : { ...base, frontmatter: { ...base.frontmatter, budget_usd_per_run: cap } };
       const model = typeof s.frontmatter.model === 'string' ? s.frontmatter.model : SCANNER_MODEL;
-      let servers: Record<string, unknown>;
-      let gate: ReturnType<typeof restrictedTools>;
-      try {
-        gate = restrictedTools(o.connector, [tool]);
-        servers = (o.mcpServersFor ?? traversalMcpServers)(o.connector);
-      } catch {
-        traceCall(opts, done(false, { code: 'config' }));
-        throw new RuntimeCallError(o.connector, tool, 'config', `${o.connector} is not set up in Claude Code.`, undefined, undefined, false);
+      const viaClaudeAi = o.connector === 'org62' && tool === 'soqlQuery' && (o.org62Transport ?? org62Transport()) === 'claudeai';
+      let servers: Record<string, unknown> = {};
+      let gate: ReturnType<typeof restrictedTools> | null = null;
+      if (!viaClaudeAi) {
+        try {
+          gate = restrictedTools(o.connector, [tool]);
+          servers = (o.mcpServersFor ?? traversalMcpServers)(o.connector);
+        } catch {
+          traceCall(opts, done(false, { code: 'config' }));
+          throw new RuntimeCallError(o.connector, tool, 'config', `${o.connector} is not set up in Claude Code.`, undefined, undefined, false);
+        }
       }
       const startedAt = now();
-      const r = await runOneToolCall({
-        servers,
-        fullTool: mcpToolName(gate.serverName, tool),
-        args,
-        allowedTools: gate.allowedTools,
-        disallowedTools: gate.disallowedTools,
-        skill: s,
-        ...(o.queryFn ? { queryFn: o.queryFn } : {}),
-        ...(o.gateway ? { gateway: o.gateway } : {}),
-        timeoutMs: opts?.timeoutMs ?? o.timeoutMs ?? 90_000,
-      });
+      const timeoutMs = opts?.timeoutMs ?? o.timeoutMs ?? 90_000;
+      const r = viaClaudeAi
+        ? await org62Soql(String(args.q ?? args.query ?? ''), { skill: s, timeoutMs, ...(o.org62ConfigDir ? { configDir: o.org62ConfigDir } : {}), ...(o.queryFn ? { queryFn: o.queryFn } : {}) })
+        : await runOneToolCall({
+            servers,
+            fullTool: mcpToolName(gate!.serverName, tool),
+            args,
+            allowedTools: gate!.allowedTools,
+            disallowedTools: gate!.disallowedTools,
+            skill: s,
+            ...(o.queryFn ? { queryFn: o.queryFn } : {}),
+            ...(o.gateway ? { gateway: o.gateway } : {}),
+            timeoutMs,
+          });
       const usage = usageOf(r);
       const ok = r.text !== null;
       history.add(tool, r.costUsd);

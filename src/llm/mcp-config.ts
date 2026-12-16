@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ConnectorId } from '../scanner/types';
 import { MCP_SERVER_NAME } from './errors';
+import { SF_READ_TOOL } from './org62-claudeai';
 
 export const mcpToolName = (server: string, tool: string) => `mcp__${server}__${tool}`;
 
@@ -50,6 +51,10 @@ const WRITE_LIKE = /(send|schedule|add_|create|update|upload|mark|delete|draft|r
 export function assertReadOnly(toolNames: readonly string[]): void {
   for (const t of toolNames) {
     const bare = t.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, '');
+    // D-107: the claude.ai "Salesforce - Beta" connector. `dispatch_readonly` (one REST GET) is the only tool of it the
+    // app may call; `dispatch` can write, and is refused whatever the prefix.
+    if (bare === 'dispatch') throw new Error(`refusing write-capable tool in scanner allowlist: ${t}`);
+    if (bare === SF_READ_TOOL) continue;
     if (WRITE_LIKE.test(bare) && !/^(read|get|list|search|find|soqlQuery)/i.test(bare)) {
       throw new Error(`refusing write-like tool in scanner allowlist: ${t}`);
     }

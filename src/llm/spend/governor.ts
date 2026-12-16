@@ -55,16 +55,32 @@ export function holdAmount(est: Pick<Estimate, 'p90'>, budgetUsd?: number | null
   return round6(Math.max(0.0001, est.p90));
 }
 
-/** 'ask' once the spend passes the hold. A hold allowed for today never asks again; a stopped one always asks. */
-export function exceededOf(h: Pick<Hold, 'spentUsd' | 'heldUsd' | 'state' | 'answerUsd'>): 'ask' | 'continue' {
+/**
+ * How far past its hold a run may go before it asks. A cent over a $0.04 estimate is noise; $1 over $5 is not, so the
+ * room is the larger of a flat floor and a share of the hold: a $0.04 scan asks past $0.29, a $5 one past $6.
+ * An Assistant message holds the limit the user set, so it keeps no room.
+ */
+export const OVERRUN_FLOOR_USD = 0.25;
+export const OVERRUN_FRACTION = 0.2;
+const envNum = (name: string, fallback: number) => {
+  const raw = process.env[name];
+  const n = raw === undefined || raw === '' ? NaN : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+/** `CC_SPEND_OVERRUN_FLOOR_USD` / `CC_SPEND_OVERRUN_FRACTION` change the room (0 and 0: ask the moment a hold is passed). */
+export const overrunRoomUsd = (h: Pick<Hold, 'scope' | 'heldUsd'>): number =>
+  h.scope === 'chat_message' ? 0 : round6(Math.max(envNum('CC_SPEND_OVERRUN_FLOOR_USD', OVERRUN_FLOOR_USD), h.heldUsd * envNum('CC_SPEND_OVERRUN_FRACTION', OVERRUN_FRACTION)));
+
+/** 'ask' once the spend passes the hold plus its room. A hold allowed for today never asks again; a stopped one always asks. */
+export function exceededOf(h: Pick<Hold, 'scope' | 'spentUsd' | 'heldUsd' | 'state' | 'answerUsd'>): 'ask' | 'continue' {
   if (h.state === 'denied') return 'ask';
   if (h.state === 'approved' && h.answerUsd === null) return 'continue';
-  return h.spentUsd > h.heldUsd + 1e-9 ? 'ask' : 'continue';
+  return h.spentUsd > h.heldUsd + overrunRoomUsd(h) + 1e-9 ? 'ask' : 'continue';
 }
 
-/** The "Allow $Z more" an ask offers: half the hold or the p50→p90 spread, whichever is more, in whole cents. */
-export function askMoreUsd(h: Pick<Hold, 'heldUsd' | 'estimate'>): number {
-  return upCents(Math.max(0.01, h.heldUsd * 0.5, h.estimate.p90 - h.estimate.p50));
+/** The "Allow $Z more" an ask offers: half the hold, the p50→p90 spread or the room a hold has, whichever is more, in whole cents. */
+export function askMoreUsd(h: Pick<Hold, 'scope' | 'heldUsd' | 'estimate'>): number {
+  return upCents(Math.max(0.01, h.heldUsd * 0.5, h.estimate.p90 - h.estimate.p50, overrunRoomUsd(h)));
 }
 
 const SCOPE_NOUN: Record<SpendScope, string> = {

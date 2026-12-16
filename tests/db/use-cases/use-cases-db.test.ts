@@ -32,6 +32,7 @@ import { mentionsOf } from '../../../src/engines/use-cases/mentions';
 import { trigramSimilarity } from '../../../src/engines/use-cases/similar';
 import type { UcSource } from '../../../src/engines/use-cases/types';
 import { runUseCasesExtract } from '../../../src/jobs/handlers/use-cases-extract';
+import { insertCandidate, loadCandidates } from '../../../src/server/datasource/db/use-cases';
 import type { JobContext } from '../../../src/jobs/types';
 import { NO_HOLDS } from '../../../src/lib/canvas/payload';
 import type { VdpSnapshot } from '../../../src/lib/vdp/types';
@@ -189,6 +190,24 @@ describe.runIf(PG)('use cases to add on Postgres', () => {
     // a second pass adds nothing new (deduped by key) and makes no second call for the same notes' sure part
     const again = await runUseCasesExtract(await jobCtx(now), {});
     expect(again).toMatchObject({ created: 0 });
+  });
+
+  it('the tidy pass: a waiting candidate that is a person’s name, and a twin under another account, are put away; the real one stays', async () => {
+    const rows = await loadCandidates(handle.db, userId);
+    const real = rows.find((c) => c.status === 'suggested' && c.sourceKey && !c.sourceKey.startsWith('tidy:'))!;
+    expect(real).toBeTruthy();
+    const mk = (id: string, x: Partial<typeof real>) => ({ ...real, id, status: 'suggested' as const, createdAt: now.toISOString(), updatedAt: now.toISOString(), ...x });
+    const chait = mk('00000000-0000-4000-8000-0000000000c1', { title: 'Chait', problem: 'Agent Memory Demo for Chait', sourceKey: 'tidy:chait', evidence: [], dedupeKey: 'tidy|chait' });
+    const twin = mk('00000000-0000-4000-8000-0000000000c2', { accountId: null, oppId: null, dedupeKey: 'tidy|twin' });
+    await withChangeSet({ db: handle.db, userId, actor: actors.system('use-cases-test'), reason: 'tidy fixtures' }, async (tx) => {
+      await insertCandidate(tx, userId, chait);
+      await insertCandidate(tx, userId, twin);
+    });
+    await runUseCasesExtract(await jobCtx(now), {});
+    const after = new Map((await loadCandidates(handle.db, userId)).map((c) => [c.id, c] as const));
+    expect(after.get(chait.id)).toMatchObject({ status: 'rejected', rejectReason: 'not_use_case' });
+    expect(after.get(twin.id)).toMatchObject({ status: 'rejected', rejectReason: 'duplicate' });
+    expect(after.get(real.id)!.status).toBe('suggested');
   });
 
   it('accept drafts BOTH: the VDP item (ready, nothing sent) and the Org62 row on the next canvas; Undo restores it', async () => {

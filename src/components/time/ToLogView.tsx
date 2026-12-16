@@ -34,6 +34,7 @@ import { navigate } from '@/components/shell/router';
 import { featureActive } from '@/personas/gates';
 import { PanelBoundary, SegmentedToggle, Skeleton } from '@/ui';
 import { ActivityHead, ActivityNeedsSlot } from './ActivityHead';
+import { ReviewTodayEntry } from '@/components/review/ReviewTodayEntry';
 import { ActivityTabs } from './ActivityTabs';
 import { answeredRows, clearAnswered } from './bulk';
 import { q4Range } from './derive';
@@ -49,6 +50,7 @@ import { LogIt, useWorkOrderCanvasUrl } from './Q4Log';
 import { useQuarterPath, useRowNav } from './quarter-hooks';
 import { quarterSentence } from './QuarterHeader';
 import { ReadyLane, ReadyLogButton } from './ReadyLane';
+import { SettledLines } from './SettledLines';
 import { UseCaseCandidates } from './UseCaseCandidates';
 import { UseCaseList, UseCaseQuestions } from './UseCasesView';
 import { UseCaseSync } from './UseCaseSync';
@@ -186,7 +188,7 @@ export function ToLogView({ route }: { route: ActivityRoute }) {
             header: { title: 'Fix or approve', count: fix.count, action: <FixAcceptAll model={fix} taskTypeRequired={wording.taskType} variant="secondary" /> },
             body: (
               <div id={LOG_ANCHORS.needs} data-testid="time-needs" className="min-w-0 scroll-mt-14">
-                <FixLane frame={false} needs={path.needs} internal={path.internal} tz={tz} settle={settle} taskTypeRequired={wording.taskType} taskTypes={wording.taskTypes} internalActivity={wording.internal} onOpen={openRow} />
+                <FixLane frame={false} needs={path.needs} internal={path.internal} tz={tz} settle={settle} taskTypeRequired={wording.taskType} taskTypes={wording.taskTypes} internalActivity={wording.internal} onOpen={openRow} today={now.slice(0, 10)} />
                 {vdpOn && ucNeedN ? (
                   // they need me, not Org62: a question to answer, or a use case the app noticed to add (or not)
                   <div className="flex min-w-0 flex-col gap-3 border-t border-line px-3 py-3" data-testid="time-needs-ucs">
@@ -229,9 +231,20 @@ export function ToLogView({ route }: { route: ActivityRoute }) {
     // D-102 amends D-86: this page's content is the queue's slice, so it does not mount "Needs you here"
     <ActivityNeedsSlot value={null}>
       <ContextPage label="Activity" className="cc-scroll overflow-y-auto [scrollbar-gutter:stable]">
-        <ActivityHead tabs={tabs} sentence={sentence} actions={toggle} />
+        <ActivityHead
+          tabs={tabs}
+          sentence={sentence}
+          actions={
+            <>
+              {/* the page's one clear primary: the Review, when it has anything */}
+              <ReviewTodayEntry />
+              {toggle}
+            </>
+          }
+        />
         <div className="flex min-w-0 shrink-0 flex-col gap-4" data-testid="to-log">
           <PanelBoundary name="time">
+            {path ? <SettledLines rows={rows} /> : null}
             {pageLanes.length ? <LanePage lanes={pageLanes} label="To log lanes" /> : <Skeleton variant="block" className="h-96 w-full" />}
             {/* the Org62-side use cases only I can settle, and every use case: reference under the lanes, not a lane */}
             {vdpOn && pageLanes.length ? useCaseFooter : null}

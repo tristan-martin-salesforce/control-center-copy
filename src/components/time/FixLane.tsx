@@ -27,7 +27,7 @@ import { Button, cn, LivePill, SegmentedToggle, useShowMore } from '@/ui';
 import { usePatchRows } from './bulk';
 import { CompactActivityRow, CompactGroupHeader } from './CompactActivityRow';
 import { CompactEditor } from './CompactEditor';
-import { bandLabel, FIX_GROUP_BY, FIX_GROUP_BY_LABEL, FIX_STEP, fixAcceptPatch, fixLane, groupVerbLabel, initialOpen, rangeIds, tickedLine, toggleGroup, type FixBand, type FixGroup, type FixGroupBy, type FixModel } from './fix-derive';
+import { bandLabel, FIX_GROUP_BY, FIX_GROUP_BY_LABEL, FIX_STEP, fixAcceptPatch, fixLane, groupLabelOf, groupVerbLabel, initialOpen, rangeIds, tickedLine, toggleGroup, type FixBand, type FixGroup, type FixGroupBy, type FixModel } from './fix-derive';
 import { OppPicker } from './OppPicker';
 import { fixPatch, type InternalGroup, type NeedsYou } from './path-derive';
 import { FIELD, type Pickers } from './RowParts';
@@ -42,9 +42,9 @@ export function useFixGroupBy(): [FixGroupBy, (v: FixGroupBy) => void] {
   const [by, setBy] = useState<FixGroupBy>(() => {
     try {
       const v = typeof window === 'undefined' ? null : window.localStorage.getItem(STORE_KEY);
-      return (FIX_GROUP_BY as readonly string[]).includes(v ?? '') ? (v as FixGroupBy) : 'suggestion';
+      return (FIX_GROUP_BY as readonly string[]).includes(v ?? '') ? (v as FixGroupBy) : 'day';
     } catch {
-      return 'suggestion';
+      return 'day';
     }
   });
   const set = useCallback((v: FixGroupBy) => {
@@ -70,6 +70,8 @@ export interface FixLaneProps {
   internalActivity?: boolean;
   /** Opens the details panel (useRowNav's openRow). */
   onOpen: (id: string) => void;
+  /** Today (YYYY-MM-DD): a group of an ended quarter is tagged overdue. */
+  today?: string;
   /** Its own section and header line (`#time-needs`); false inside LanePage, whose header C7 fills. */
   frame?: boolean;
 }
@@ -155,13 +157,13 @@ export function FixAcceptAll({ model, taskTypeRequired, variant = 'primary' }: {
 
 const acceptSpec = { key: 'time:bulk-Accepted the suggestion', title: (k: number) => `Accepted the suggestion: ${plural(k, 'row')}`, body: 'Rows that now have everything move to Ready to log.' };
 
-export function FixLane({ needs: serverNeeds, internal, tz, settle, taskTypeRequired, taskTypes, internalActivity = false, onOpen, frame = true }: FixLaneProps) {
+export function FixLane({ needs: serverNeeds, internal, tz, settle, taskTypeRequired, taskTypes, internalActivity = false, onOpen, today, frame = true }: FixLaneProps) {
   const pick: Pickers = { taskTypeRequired, taskTypes, internalActivity };
   const { needs, holdRef, held, showHeld } = useLiveFix(serverNeeds);
   const [by, setBy] = useFixGroupBy();
   const [pin, setPin] = useState<EditPin | null>(null);
   const editing = pin?.id ?? null;
-  const base = useMemo(() => fixLane({ needs, internal, by, taskTypeRequired, settle }), [needs, internal, by, taskTypeRequired, settle]);
+  const base = useMemo(() => fixLane({ needs, internal, by, taskTypeRequired, settle, today }), [needs, internal, by, taskTypeRequired, settle, today]);
   // the row being edited stays in the group its editor opened in (R2-13); one that left the lane closes its editor
   const model = useMemo<FixModel>(() => ({ ...base, groups: pinEditing(base.groups, pin) }), [base, pin]);
   const gone = !!pin && !model.groups.some((g) => g.ids.includes(pin.id));
@@ -243,6 +245,7 @@ export function FixLane({ needs: serverNeeds, internal, tz, settle, taskTypeRequ
                 editing={editing}
                 onEditing={setEditing}
                 onOpen={onOpen}
+                today={today}
               />
               </Fragment>
             ))}
@@ -278,11 +281,11 @@ export function FixLane({ needs: serverNeeds, internal, tz, settle, taskTypeRequ
 /** A band's header line (C11, R3-4): "Accept 12 · Internal 14" (the header's Accept N, then Internal) or "Review 62". */
 function BandHeader({ band, n, internal }: { band: FixBand; n: number; internal: number }) {
   return (
-    <div role="row" className={cn('flex min-w-0 items-baseline gap-2 border-b border-line px-4 pt-3 pb-1.5', band === 'review' && 'bg-surface-muted')} data-testid={`fix-band-${band}`} data-band={band}>
+    // one line: the explanation is the tooltip, not a second line of text
+    <div role="row" className={cn('flex min-w-0 items-baseline gap-2 border-b border-line px-4 pt-3 pb-1.5', band === 'review' && 'bg-surface-muted')} data-testid={`fix-band-${band}`} data-band={band} title={band === 'accept' ? 'Sure suggestions: Accept takes these' : 'Not sure or no suggestion: pick each, or Accept it on its row'}>
       <span role="rowheader" className="text-caption font-bold tracking-wide text-fg-heading uppercase tabular-nums">
         {bandLabel(band, n, internal)}
       </span>
-      <span className="min-w-0 truncate text-caption text-muted">{band === 'accept' ? 'Sure suggestions: Accept takes these' : 'Not sure or no suggestion: pick each, or Accept it on its row'}</span>
     </div>
   );
 }
@@ -300,9 +303,10 @@ interface GroupProps {
   editing: string | null;
   onEditing: (id: string | null) => void;
   onOpen: (id: string) => void;
+  today?: string;
 }
 
-function Group({ g, open, onToggle, ticked, onTickGroup, onTickRow, pick, settle, tz, editing, onEditing, onOpen }: GroupProps) {
+function Group({ g, open, onToggle, ticked, onTickGroup, onTickRow, pick, settle, tz, editing, onEditing, onOpen, today }: GroupProps) {
   const { one, many, busy } = usePatchRows();
   // "Dismiss all from <source>" (a repo, unmapped Drive docs, a series): a remembered rule with one Undo (Settings ▸ Time)
   const rule = useOptimisticMutation({
@@ -318,7 +322,7 @@ function Group({ g, open, onToggle, ticked, onTickGroup, onTickRow, pick, settle
   const header = (
     <CompactGroupHeader
       id={`fix-group-${g.id}`}
-      label={g.label}
+      label={groupLabelOf(g, today)}
       count={g.rows.length}
       open={open}
       onToggle={onToggle}

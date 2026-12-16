@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { pg17Bin } from './lib/brew.mjs';
 import { readEnvFile } from './lib/envfile.mjs';
 import { ensureStateMigrated } from './lib/migrate-state-real.mjs';
-import { STATE_FOLDER_NAME } from './lib/paths.mjs';
+import { STATE_FOLDER_NAME, stateDir } from './lib/paths.mjs';
 
 const PG17 = pg17Bin();
 const DB = 'command_center';
@@ -284,7 +284,7 @@ async function main() {
   // 8. Sign-ins: printed, never performed
   console.log('\n8. Sign in to your sources (run these yourself; setup never handles credentials)');
   console.log('   Slack:   claude mcp login slack');
-  console.log('   Org62:   claude mcp login Org62-Sobject-Read');
+  console.log(`   Org62:   CLAUDE_CONFIG_DIR="${join(stateDir(), 'claude-org62')}" claude auth login --claudeai   (the claude.ai connector "Salesforce - Beta"; fallback: claude mcp login Org62-Sobject-Read)`);
   console.log('   Google:  devbar auth login   then   devbar mcpgw connectors connect google-workspace-readonly');
   if (persona !== 'ae') console.log('   VDP:     needs an admin-issued PAT in your vdp-app-fir MCP entry, then: python3 ~/.claude/scripts/refresh_vdp_fir_cookie.py');
   console.log('   Gemini notes: make sure notes are enabled in Google Meet.');

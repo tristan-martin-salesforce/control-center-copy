@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { classifierHash, classifyInBatches, confidenceWord, itemTokens, LIVE_BUDGET, packBatches, parseClassifierOutput, renderBatch, renderGlossary, renderSystem, replyTokensFor, type ClassifierModel, type InterpretItem } from '@/scanner/interpret';
+import { classifierHash, classifyInBatches, confidenceWord, itemTokens, LIVE_BUDGET, OUTPUT_TOKENS_PER_VERDICT, packBatches, parseClassifierOutput, renderBatch, renderGlossary, renderSystem, replyCapFor, replyTokensFor, type ClassifierModel, type InterpretItem } from '@/scanner/interpret';
 
 const unit = (ref: string, group: string, text = 'can you send the deck?', extra: Partial<InterpretItem> = {}): InterpretItem => ({
   ref,
@@ -57,19 +57,25 @@ describe('output schema', () => {
 describe('batching by token budget', () => {
   it('fills a batch until the next entry would pass the input budget, never by a fixed count', () => {
     // bodies show at most 1,500 characters, so a long message is ~700 tokens of the 6K input budget
-    const small = Array.from({ length: 25 }, (_, i) => unit(`D0:${i}.0`, `g${i}`, 'ok can you send it?'));
+    const small = Array.from({ length: 10 }, (_, i) => unit(`D0:${i}.0`, `g${i}`, 'ok can you send it?'));
     const big = Array.from({ length: 12 }, (_, i) => unit(`D1:${i}.0`, `h${i}`, 'x '.repeat(2000)));
     const s = packBatches(small, LIVE_BUDGET);
     const b = packBatches(big, LIVE_BUDGET);
-    expect(s.length).toBe(1); // 25 short messages fit one call
+    expect(s.length).toBe(1); // 10 short messages fit one call (the reply budget allows 11)
     expect(b.length).toBe(2); // twelve long ones do not, although they are fewer
     for (const batch of b) expect(batch.reduce((n, x) => n + itemTokens(x), 0) <= LIVE_BUDGET.inputTokens || batch.length === 1).toBe(true);
   });
   it('the reply budget bounds the items per call', () => {
     const many = Array.from({ length: 120 }, (_, i) => unit(`D0:${i}.0`, `g${i}`, 'k?'));
     const batches = packBatches(many, { inputTokens: 1_000_000, outputTokens: 900 });
-    expect(Math.max(...batches.map((x) => x.length))).toBe(Math.floor((900 - 60) / 90));
-    expect(replyTokensFor(9)).toBe(60 + 9 * 90);
+    expect(Math.max(...batches.map((x) => x.length))).toBe(Math.floor((900 - 60) / OUTPUT_TOKENS_PER_VERDICT));
+    expect(replyTokensFor(9)).toBe(60 + 9 * OUTPUT_TOKENS_PER_VERDICT);
+  });
+  it('asks the model for a cap well above the expected reply, so one long verdict never fails the call', () => {
+    // a live scan failed 33 of 49 calls with "response exceeded the 150 output token maximum": one item was capped at 150
+    expect(replyCapFor(1)).toBeGreaterThanOrEqual(1_024);
+    expect(replyCapFor(1)).toBeGreaterThan(2 * 150);
+    for (const n of [1, 5, 12, 27]) expect(replyCapFor(n)).toBeGreaterThanOrEqual(2 * replyTokensFor(n));
   });
   it('keeps a conversation in one batch when it fits a fresh one', () => {
     const long = 'x '.repeat(2000);

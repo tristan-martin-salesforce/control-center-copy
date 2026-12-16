@@ -1,7 +1,7 @@
 /** Fetch-then-interpret: the batched, tool-less interpretation of fetched items (see ./interpret.ts, ./runner.ts). */
 export * from './types';
 export * from './schema';
-export { packBatches, itemTokens, replyTokensFor, LIVE_BUDGET, BACKFILL_BUDGET, OUTPUT_TOKENS_PER_VERDICT, type BatchBudget } from './batch';
+export { packBatches, itemTokens, replyTokensFor, replyCapFor, LIVE_BUDGET, BACKFILL_BUDGET, OUTPUT_TOKENS_PER_VERDICT, type BatchBudget } from './batch';
 export { renderSystem, renderBatch, renderItem, renderGlossary } from './render';
 export { classifyInBatches, classifierHash, promptTokensEst, ClassifierCallError, ClassifyPaused, type ClassifyRun, type BatchOutcome } from './classify';
 export { actionsFor, unsureAction, runActions, accountOf, type Action } from './apply';

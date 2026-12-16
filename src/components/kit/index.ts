@@ -8,7 +8,7 @@ export { QueueSection, type QueueSectionProps, type QueueRowContext } from './Qu
 export { PageHeader, pageTitle, type PageHeaderProps, type PageRoute } from './PageHeader';
 export { DetailPanel, DoneMenu, LaterMenu, registerSectionedPanel, type DetailPanelProps, type ItemMenuProps } from './DetailPanel';
 export { registerDetailSections, getDetailSections, useDetailSections, sortSections, type DetailSection } from './detail-sections';
-export { ReviewQueue, type ReviewQueueProps, type ReviewAdapter, type ReviewCardContext, type ReviewVerb } from './ReviewQueue';
+export { ReviewQueue, type ReviewQueueProps, type ReviewAdapter, type ReviewCardContext, type ReviewLike, type ReviewVerb } from './ReviewQueue';
 export { useItemMenus, type ItemMenuHandlers } from './useItemMenus';
 export {
   DONE_CHOICES,

@@ -11,6 +11,10 @@ import type { ExecFn, ExecResult } from '../../src/ops/exec';
 import { HeartbeatWriter } from '../../src/ops/heartbeat';
 import { parseMcpList } from '../../src/ops/mcp';
 
+// D-107: this file exercises the `Org62-Sobject-Read` fallback transport; the default (the claude.ai connector) is
+// covered by tests/llm/org62-claudeai.test.ts.
+process.env.CC_ORG62_TRANSPORT = 'mcp';
+
 // No process is spawned by this file: every check's commands go through the fake `exec` below, and src/ops/paths.ts
 // resolves the Homebrew prefix at import (`brew --prefix`, a real child process) unless HOMEBREW_PREFIX is set.
 // (vi.hoisted runs before the imports above.)

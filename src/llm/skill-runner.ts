@@ -44,6 +44,7 @@ import {
   createRunState, parseHighlightsBlock, type CcRunState, type CcToolName,
 } from './cc-tools';
 import { bareToolName, SlackAutoRecorder } from './slack-rec';
+import { addOrg62Spend, org62SpendOf } from './org62-agent-tool';
 import { Org62AutoRecorder } from './org62-rec';
 import { Org62PageObserver } from './org62-pages';
 import { ownCoverageHole } from './cc-tools/handlers';
@@ -254,7 +255,7 @@ export class AgentSdkSkillRunner extends AgentSdkSkillRunnerTriage implements Sk
       if (digest && hookInput.tool_use_id) digests.set(hookInput.tool_use_id, { rawChars: digest.rawChars, chars: digest.chars });
       meter.addPending(estimateTokens(digest ? digest.chars : toolOutputText(hookInput.tool_response).length));
       const replace = digest ? { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, updatedToolOutput: digest.output } } : {};
-      const limit = this.o.promptGuard ? meter.threshold(input.model) : null;
+      const limit = this.o.promptGuard && input.vars?.['scan.longPrompt'] !== 'allow' ? meter.threshold(input.model) : null;
       const next = meter.projectedNext();
       if (limit != null && next + PROMPT_GUARD_MARGIN_TOKENS > limit) {
         trace(input.runId, 'prompt_guard', { pass: input.pass ?? 'traversal', projected: next, limit, finished: !!state.finished });
@@ -468,6 +469,13 @@ export class AgentSdkSkillRunner extends AgentSdkSkillRunnerTriage implements Sk
 
     if (!sawResult && !result.costUsd) {
       result.costUsd = [...usageByMsg.values()].reduce((a, u) => a + u.cost, 0);
+    }
+    // D-108: the Org62 reads the agent made through its in-process `soqlQuery` ran as their own one-call runs: their cost and
+    // tokens join this run's, and a refused claude.ai sign-in ends the run as an auth failure (the scope pauses, Health shows it)
+    const org62Spend = org62SpendOf(input.mcpServers);
+    if (org62Spend?.calls) {
+      Object.assign(result, addOrg62Spend(result, org62Spend));
+      if (org62Spend.authFailed) fail({ message: 'Org62 needs its claude.ai sign-in', errorClass: 'auth', code: 'needs_auth' });
     }
     input.spend?.endQuery(result.costUsd);
     // 0027: what this query measured. Turns are the requests seen with usage (so a booked turn always has its size).

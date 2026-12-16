@@ -65,6 +65,8 @@ beforeEach(() => {
   ds.resetStore();
   (globalThis as { __ccDataSource?: unknown }).__ccDataSource = ds;
   localStorage.clear();
+  // the tests below read the by-suggestion groups (the default is by day)
+  localStorage.setItem('cc:time:fix-group-by', 'suggestion');
   sessionStorage.clear();
   qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {

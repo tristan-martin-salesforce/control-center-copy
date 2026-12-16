@@ -5,6 +5,8 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DEFAULT_VDP_REFRESH_SCRIPT } from '../contract/settings';
+import { org62ChildEnv, org62ClaudeDir, org62SignInCommand, org62Transport, SF_BETA_SERVER } from '../llm/org62-claudeai';
+import { org62DirHasLogin } from '../llm/org62-soql';
 import { brewPrefix } from '../ops/brew';
 import type { ExecFn } from '../ops/exec';
 import { findServer, listMcp, ORG62_SERVER, readVdpInfo, SLACK_SERVER } from '../ops/mcp';
@@ -67,7 +69,52 @@ function mcpLoginHandler(kind: 'slack' | 'org62', server: string, label: string,
 }
 
 export const slackHandler = (deps: ReauthDeps) => mcpLoginHandler('slack', SLACK_SERVER, 'Slack', deps);
-export const org62Handler = (deps: ReauthDeps) => mcpLoginHandler('org62', ORG62_SERVER, 'Org62', deps);
+const org62McpHandler = (deps: ReauthDeps) => mcpLoginHandler('org62', ORG62_SERVER, 'Org62', deps);
+
+/**
+ * D-107: Org62 is the claude.ai connector "Salesforce - Beta", read signed in to the user's claude.ai account in a
+ * dedicated Claude config dir. The sign-in is the user's own terminal command for that dir (the app never runs a login).
+ * Status: the dir has a login, `claude auth status` says logged in, and `claude mcp list` there shows the connector.
+ */
+function org62ClaudeAiHandler(deps: ReauthDeps): ReauthHandler {
+  const kind = 'org62' as const;
+  const dir = org62ClaudeDir();
+  const command = org62SignInCommand(dir);
+  const env = org62ChildEnv(dir, process.env) as NodeJS.ProcessEnv;
+  return {
+    kind,
+    async status(): Promise<ReauthStatus> {
+      if (!org62DirHasLogin(dir)) return { kind, state: 'auth_needed', setupState: 'signed_out', code: 'AUTH.ORG62.SIGNED_OUT', message: 'Org62 needs a claude.ai sign-in (its own, separate from the DevBar gateway).' };
+      const a = await deps.exec(deps.claudeBin ?? 'claude', ['auth', 'status', '--json'], { timeoutMs: 20_000, env });
+      if (a.spawnError === 'ENOENT') return { kind, state: 'unknown', setupState: 'missing', code: 'DEP.CLAUDE.MISSING', message: "Claude Code isn't installed; Org62 is read through it." };
+      let loggedIn: boolean | null = null;
+      try {
+        loggedIn = Boolean((JSON.parse(a.stdout) as { loggedIn?: unknown }).loggedIn);
+      } catch {
+        loggedIn = null;
+      }
+      if (loggedIn === false) return { kind, state: 'auth_needed', setupState: 'expired', code: 'AUTH.ORG62.SIGNED_OUT', message: 'The Org62 claude.ai sign-in has expired.' };
+      if (loggedIn === null) return { kind, state: 'unknown', setupState: 'unknown', message: 'Could not read the Org62 sign-in status.' };
+      const { ok, servers } = await listMcp(deps.exec, deps.claudeBin, env);
+      if (!ok) return { kind, state: 'ok', setupState: 'ok', message: 'Org62 is signed in (the connector was not checked).' };
+      const s = findServer(servers, SF_BETA_SERVER);
+      if (!s) return { kind, state: 'auth_needed', setupState: 'missing', code: 'MCP.SERVER_NOT_DECLARED', message: 'The "Salesforce - Beta" connector is not on this claude.ai account. Enable it in claude.ai (Settings ▸ Connectors).' };
+      if (s.state === 'connected') return { kind, state: 'ok', setupState: 'ok', message: 'Org62 is connected.' };
+      if (s.state === 'needs_auth') return { kind, state: 'auth_needed', setupState: 'signed_out', code: 'AUTH.ORG62.SIGNED_OUT', message: 'The Salesforce connector needs sign-in in claude.ai (Settings ▸ Connectors).' };
+      return { kind, state: 'offline', setupState: 'offline', code: 'NET.SERVICE_DOWN', message: 'Org62 failed to connect (network or service).' };
+    },
+    describe: () => ({ command, instructions: `Open Terminal and run: ${command}. A browser opens to sign in to claude.ai.` }),
+    async act({ confirm }): Promise<ReauthResult> {
+      if (!confirm) return needsConfirm(kind, command);
+      const r = await deps.openTerminal(command);
+      return r.ok
+        ? { kind, status: 'launched', command, message: `Terminal opened with the Org62 sign-in. Finish it in the browser; Health re-checks automatically.` }
+        : { kind, status: 'failed', command, message: `Could not open Terminal. Run this yourself: ${command}` };
+    },
+  };
+}
+
+export const org62Handler = (deps: ReauthDeps): ReauthHandler => (org62Transport() === 'claudeai' ? org62ClaudeAiHandler(deps) : org62McpHandler(deps));
 
 // ------------------------------------------------------------- VDP (cookie refresh script)
 

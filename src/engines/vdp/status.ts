@@ -89,6 +89,9 @@ export function vdpDraftRefs(drafts: readonly (Pick<Draft, 'id' | 'status' | 'de
   return out;
 }
 
+/** The item-key suffix of a staged Remove AE (`itemKey.aeRemove`). */
+const AE_REMOVE_SUFFIX = ':owners:ae:remove';
+
 /** The reason a staged VDP change is withdrawn once VDP shows what it would set (D-60). */
 export const VDP_WITHDRAWN_REASON = 'Withdrawn: VDP already has this';
 /** A staged change still waiting after this long asks "Stale: still want this?" on the Changes tab (D-60). */
@@ -119,6 +122,8 @@ export function goneVdpDrafts(cov: Pick<VdpCoveragePayload, 'vdps' | 'notInVdp' 
     // VD-23: a create that may have reached VDP stays until a push has looked
     if (maybeMade(d as unknown as Parameters<typeof maybeMade>[0])) continue;
     const key = vdpItemKeyOf(d.destination.action, d.destination.input);
+    // D-106: a Remove AE has no open step by design (you start it); it waits for your push, not for a read to close it
+    if (key?.endsWith(AE_REMOVE_SUFFIX)) continue;
     if (key && !open.has(key)) out.push(d.id);
   }
   return out;

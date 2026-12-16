@@ -10,6 +10,11 @@ All notable changes to Command Center (Control Center before 2.0). The format fo
 
 ## [Unreleased]
 
+- Org62 over claude.ai, the rest of it: the Org62 book and missed-opps scans, read-ins and chat research read through the same "Salesforce - Beta" sign-in as every other Org62 read, so nothing needs the old `Org62-Sobject-Read` login any more (`CC_ORG62_TRANSPORT=mcp` keeps it). Health and re-auth point at the claude.ai sign-in only.
+- Review, VDP trimmed: a VDP's missing values are one card (every field an input, prefilled, accept stages each item); the one-line company row no longer repeats a VDP's item questions; today's VDPs (activity in the last week) come first and older ones wait as "Backfill · N older items", counted apart and offered at the end.
+- Daily Review, phase 2 (data and routes): the Org62 lane (corrections, rows Org62 lacks, missed opps) in `GET /needs?scope=org62`, settled rows to approve at once (`GET /time/settled`), and one pick that also fixes the rows like it (`GET /time/correction/preview`, `POST /time/correction`; D-105).
+- Daily Review, phase 3 (data and routes): VDP questions one at a time (company identity, an item that needs a value, an asset, a value that looks wrong, the AE to add) in `GET /needs?scope=vdp`, each accepted into Staged and never pushed; Remove AE (`POST /deals/vdp/ae-remove`, your click, never the last AE); and a push history for the Sending lane (`pushHistory`; D-106).
+
 ## [2.0.0] - 2026-11-21
 
 **Command Center 2.0.** The app is renamed, brings its own database, scans at a fraction of the cost, and opens on the things that need you. Built from the 2026-11-20 holistic review (`docs/reviews/2026-11-20-holistic/`: eleven lane reports, the decisions in its README §8, the chunk ledger in CHUNKS.md).

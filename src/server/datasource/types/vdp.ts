@@ -12,6 +12,8 @@ export interface VdpSource {
   findVdpAssets(i: In<'findVdpAssets'>): Out<'findVdpAssets'>;
   /** One VDP field change as an Outbox item (status `ready`, mode `send` = Apply). Never calls VDP. */
   draftVdpUpdate(i: In<'draftVdpUpdate'>): Out<'draftVdpUpdate'>;
+  /** D-106: Remove AE: one set_vdp_owners item (the live AE list minus one email), for your Apply. Never calls VDP. */
+  removeVdpAe(i: In<'removeVdpAe'>): Out<'removeVdpAe'>;
   /** D-60: "Push N to VDP": each ticked item staged and applied on the user's click (dry run records only). */
   pushVdpChanges(i: In<'pushVdpChanges'>): Out<'pushVdpChanges'>;
   /** D-69: search VDP companies for Change… (read-only: the mirror, stored lookups, VDP itself when live). */

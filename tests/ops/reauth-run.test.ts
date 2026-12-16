@@ -127,3 +127,18 @@ describe('Health ▸ VDP shows the configured refresh command', () => {
     expect(reauthOf('slack', undefined, '/usr/bin/python3 ~/tools/r.py')).toEqual(DEFAULT_REAUTH.slack);
   });
 });
+
+describe('Health ▸ Org62 re-auth (D-108)', () => {
+  it('the default row is the claude.ai sign-in for the claude-org62 folder; the fallback transport keeps `claude mcp login`', async () => {
+    const { reauthOf } = await import('../../src/server/datasource/db/store/health');
+    const { org62SignInCommand } = await import('../../src/llm/org62-claudeai');
+    expect(reauthOf('org62', undefined, undefined)).toMatchObject({ kind: 'terminal_command', command: org62SignInCommand() });
+    expect(JSON.stringify(reauthOf('org62', undefined, undefined))).not.toContain('Org62-Sobject-Read');
+    process.env.CC_ORG62_TRANSPORT = 'mcp';
+    try {
+      expect(reauthOf('org62', undefined, undefined)).toMatchObject({ command: 'claude mcp login Org62-Sobject-Read' });
+    } finally {
+      delete process.env.CC_ORG62_TRANSPORT;
+    }
+  });
+});

@@ -115,6 +115,8 @@ export interface ScopeState {
 /** W0-7: the step a prompt-capped window gets on its second try: every page at half its usual size. */
 export const SMALL_PAGES_STEP =
   'This window was over the prompt size limit twice. Use half the usual page sizes for every read tool in this run (search `limit: 10`, thread reads `limit: 15`, channel reads `limit: 50`) and page with the cursor as usual.';
+/** The job var that lifts the prompt guard for one run (the retry of a current-state scope the guard stopped). */
+export const LONG_PROMPT_VAR = 'scan.longPrompt';
 /** A paused non-poll window (backfill, continuation) is retried this long after an auth pause. */
 export const AUTH_PROBE_MS = 30 * MIN;
 /** ORG-7: a held first-scan job checks again after this long; holds end after these bounds whatever happens. */

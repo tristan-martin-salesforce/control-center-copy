@@ -245,6 +245,10 @@ describe('the picker routes on the mock', () => {
     expect(r.entity).toMatchObject({ oppName: 'Stark Labs · Data 360 Foundations', accountName: 'Stark Labs', userLockedFields: expect.arrayContaining(['oppId']) });
     expect(r.auditId).toBeTruthy();
     expect((await ds.getDeals({} as never)).accounts.map((a) => a.name)).toContain('Stark Labs');
+    // a deliberate add is proposed as a DC at once: unticked, and it says why (engines/attribution/dc.ts `added`)
+    const sug = (await ds.getDcSuggestions({} as never)).suggestions.find((x) => x.oppId === r.entity.oppId);
+    expect(sug).toMatchObject({ state: 'new', preTicked: false });
+    expect(sug!.reasons.find((x) => x.code === 'added')!.text).toMatch(/^You added it from Org62 and linked “/);
     const opts = await ds.getOppOptions({ query: { entryId: 'ac_wed_hooli' } });
     expect(opts.opps[0]).toMatchObject({ id: r.entity.oppId, accountName: 'Stark Labs' });
     // the search now says it is in the app
